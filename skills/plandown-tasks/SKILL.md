@@ -50,7 +50,7 @@ Description text starts here, at the left margin.
 
 Rules:
 
-- A heading's block ends at the first line indented by less than four spaces, or at a `---` / `...` line (indented or not), which belongs to the block. Keep nested YAML indented relative to those four spaces. Leave a blank line between the block and the description (optional, but the default style).
+- A heading's block ends at the first line indented less than its first line (any indentation is read; write four spaces), or at a `---` / `...` line (indented or not), which belongs to the block. Keep nested YAML indented relative to the block's indentation. Leave a blank line between the block and the description (optional, but the default style).
 - A fenced ```` ```yaml ```` block (or `~~~`, `yml`) is accepted too, but write the indented style; always close a fence.
 - The first block of a task's section is always its properties: never start a description with a code block when the task has no property block.
 - Blocks delimited by `---` lines are the old style: convert them to the current style when you edit them.

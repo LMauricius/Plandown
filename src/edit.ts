@@ -165,7 +165,9 @@ function propsEdit({ pf, node }: Occ, props: Record<string, unknown>): Edit | nu
     while (k > node.props.start && !pf.lines[k - 1].trim()) k--;
     term = pf.lines.slice(k, node.props.end);
   }
-  const lines = [...yaml.map(l => l ? '    ' + l : l), ...term];
+  // An indented block keeps its indentation as written (spaces or tabs); others become 4 spaces
+  const ind = node.props?.style === 'indent' ? pf.lines[node.props.start].match(/^[ \t]*/)![0] : '    ';
+  const lines = [...yaml.map(l => l ? ind + l : l), ...term];
   // A blank line before whatever follows the block (readability only; the parser does not need it)
   const start = node.props?.start ?? node.line + 1, end = node.props?.end ?? start;
   if (pf.lines[end]?.trim()) lines.push('');

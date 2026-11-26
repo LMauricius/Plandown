@@ -188,13 +188,14 @@ test('parser: indented property blocks below headings, as formatters leave them'
     '# [T] A', '', '    effort: 4', '    # comment', '', '    tags:', '      - a', '', 'About A.',   // Prettier output: blank lines around the block
     '# [T] B', '\tb: 1', '  \tc: [2]', 'About B.',                                           // tabs reach column 4
     '# [T] C', '', '```yaml', 'c: 3', '```',                                                   // a heading's fence may follow a blank line too
-    '# [T] D', '   d: 4',                                                                      // under 4 columns: description
+    '# [T] D', '  d: 4', '  e: [5]', 'About D.',                                               // any width; less indented lines end it
     '# [T] F', '', '---', 'f: 6', '---',                                                       // legacy only directly under the title
+    '# [T] G', '  - [T] F',                                                                    // indented bullet: a list, not YAML
   ].join('\n') + '\n');
-  const props = Object.fromEntries(pf.nodes.map(n => [n.title, n.props?.data]));
-  assert.deepEqual(props, { A: { effort: 4, tags: ['a'] }, B: { b: 1, c: [2] }, C: { c: 3 }, D: undefined, F: undefined });
-  assert.deepEqual(pf.nodes.map(n => n.own.start), [7, 12, 18, 19, 21]);
-  assert.deepEqual(pf.heads.map(h => h.line), [0, 9, 13, 18, 20]);
+  const props = Object.fromEntries(pf.nodes.filter(n => n.kind === 'heading').map(n => [n.title, n.props?.data]));
+  assert.deepEqual(props, { A: { effort: 4, tags: ['a'] }, B: { b: 1, c: [2] }, C: { c: 3 }, D: { d: 4, e: [5] }, F: undefined, G: undefined });
+  assert.deepEqual(pf.nodes.filter(n => n.kind === 'heading').map(n => n.own.start), [7, 12, 18, 21, 23, 28]);
+  assert.deepEqual(pf.heads.map(h => h.line), [0, 9, 13, 18, 22, 27]);
   assert.deepEqual(pf.diagnostics, []);
 });
 
@@ -214,6 +215,16 @@ test('edits: property edits write the current style, converting a legacy block a
   await m.apply({ op: 'update', id: '[T] B', props: { note: 'x\n```\ny' } });
   assert.equal(read(d, 'a.md'), '# [T] A\n    # keep\n    effort: 2\n\nText\n# [T] B\n    note: |-\n      x\n      ```\n      y\n\nmore\n');
   assert.equal(m.db.tasks['[T] B'].props.note, 'x\n```\ny');
+});
+
+test('edits: an indented block keeps its indentation', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'plandown-'));
+  writeFileSync(join(d, 'plandown-format.md'), '# [T] t\n');
+  writeFileSync(join(d, 'a.md'), '# [T] C\n  a: 1\nText\n# [T] D\n\tb: 1\n');
+  const m = await Plandown.open(d);
+  await m.apply({ op: 'update', id: '[T] C', props: { a: 1, c: { x: 2 } } });
+  await m.apply({ op: 'update', id: '[T] D', props: { b: 2 } });
+  assert.equal(read(d, 'a.md'), '# [T] C\n  a: 1\n  c:\n    x: 2\n\nText\n# [T] D\n\tb: 2\n');
 });
 
 test('lists as formatters leave them: blank lines after labels and between items; fences close CommonMark-style', async () => {

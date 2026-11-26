@@ -66,7 +66,7 @@ Tasks that are not nested under another task are top-level tasks. Usually these 
 
 ## Properties
 
-A YAML block right after a task's heading holds its properties. Indent the block by four spaces:
+A YAML block right after a task's heading holds its properties. Indent the block; four spaces are customary, but any indentation works:
 
 ```markdown
 ## [Task] Offline mode
@@ -78,7 +78,7 @@ A YAML block right after a task's heading holds its properties. Indent the block
 Recipes, shopping lists and edits keep working without a network and sync when it returns.
 ```
 
-The block ends at the first line indented by less than four spaces, so the description continues at the left margin. It may also be closed explicitly by a `---` or `...` line (the YAML document markers), indented or not; that line belongs to the block, so a description cannot start with a `---` horizontal rule. A blank line after the block is customary but optional, and blank lines may also separate the block from the title or appear inside it. Markdown viewers render the block as an ordinary code block.
+The first line sets the block's indentation, and the block ends at the first line indented less, so the description continues at the left margin. A first line that starts a list item or a code fence opens a list or a fence instead. It may also be closed explicitly by a `---` or `...` line (the YAML document markers), indented or not; that line belongs to the block, so a description cannot start with a `---` horizontal rule. A blank line after the block is customary but optional, and blank lines may also separate the block from the title or appear inside it. Markdown viewers render a block indented by four or more spaces as an ordinary code block; a shallower one renders as a paragraph.
 
 A fenced `yaml` code block works as well. Both fence styles are accepted (```` ``` ```` and `~~~`), and the language may be written as `yaml` or `yml`:
 
@@ -94,7 +94,7 @@ A missing closing fence is reported as an error; the search stops at the next ta
 
 Note that the first block of a task's section is always read as its properties. To start a description with a code block, put the properties (or an empty fenced `yaml` block) above it.
 
-YAML comments are allowed and are preserved when the GUI edits the block. The block is always written back indented and followed by a blank line, so editing the properties converts a fenced block.
+YAML comments are allowed and are preserved when the GUI edits the block. The block is always written back indented (keeping an indented block's own indentation, four spaces otherwise) and followed by a blank line, so editing the properties converts a fenced block.
 
 Earlier versions delimited the block with two `---` lines directly below the title. That style is still read, but `plandown check` reports it as a warning, and the next edit of the task's properties rewrites it in the current style. It was replaced because most Markdown renderers (and formatters such as Prettier) turn the YAML above a closing `---` into a heading.
 

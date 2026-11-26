@@ -9,7 +9,7 @@ import { parse as parseYaml } from 'yaml';
 export interface Range { start: number; end: number }
 
 /**
- * Property block below a heading; `style`: `indent` (lines indented 4+ columns), `fence` (a ```yaml fence) or `dash`
+ * Property block below a heading; `style`: `indent` (lines indented as deep as the first, any width), `fence` (a ```yaml fence) or `dash`
  * (legacy `---` lines). Edits rewrite it as `indent`.
  */
 export interface Props extends Range { raw: string; data: Record<string, unknown>; style: 'indent' | 'fence' | 'dash' }
@@ -153,21 +153,24 @@ export function parseMarkdown(file: string, text: string): ParsedFile {
   /**
    * Property block of the task heading at line `t`: its first line, last line (-1: an unclosed fence) and style; null if
    * none. Blank lines may come first (formatters put one between a heading and a code block). Either an indented block
-   * (CommonMark indented code: lines indented 4+ columns, up to the first less indented non-blank line) or a fence; legacy
+   * (any indentation, set by its first line; up to the first less indented non-blank line) or a fence; legacy
    * `---` blocks must start directly under the title. A fence closes CommonMark-style (same character, at least as long,
    * nothing else on the line); the search stops at the next task heading or a line indented less than the opening, so an
    * unclosed block cannot swallow later tasks.
    */
-  function propsAt(t: number, end: number): { start: number; close: number; style: Props['style']; term: boolean } | null {
+  function propsAt(t: number, end: number): { start: number; close: number; style: Props['style']; term: boolean; w?: number } | null {
     let o = t + 1;
     while (o < end && !lines[o].trim()) o++;
     if (o >= end) return null;
-    if (columnOf(lines[o]) >= 4) {
-      // A `---` or `...` line (indented or not, blank lines may precede it) closes the block and belongs to it
+    // Indented fences and bullets are not YAML mappings: they open a fence or the body's lists
+    const w = fenceRun(lines[o]) || BULLET.test(lines[o]) ? 0 : columnOf(lines[o]);
+    // Must be indented past the heading (headings sit at column 0 today; this keeps it true if they may be indented)
+    if (w > columnOf(lines[t])) {
+      // The opening line's indentation is the block's; a `---` or `...` line (indented or not, blank lines may precede it) closes the block and belongs to it
       let last = o, k = o + 1;
-      for (; k < end && !DOC_END.test(lines[k]) && (!lines[k].trim() || columnOf(lines[k]) >= 4); k++) if (lines[k].trim()) last = k;
+      for (; k < end && !DOC_END.test(lines[k]) && (!lines[k].trim() || columnOf(lines[k]) >= w); k++) if (lines[k].trim()) last = k;
       const term = k < end && DOC_END.test(lines[k]);
-      return { start: o, close: term ? k : last, style: 'indent', term };
+      return { start: o, close: term ? k : last, style: 'indent', term, w };
     }
     const f = YAML_FENCE.exec(lines[o]), style = f ? 'fence' : 'dash';
     if (!f && (o !== t + 1 || lines[o].trim() !== '---')) return null;
@@ -214,7 +217,7 @@ export function parseMarkdown(file: string, text: string): ParsedFile {
     const o = p.start, c = p.close;
     if (c < 0) { diag(o, 'error', `Unclosed property block (missing closing ${p.style === 'dash' ? '"---"' : 'fence'})`); return node.line + 1; }
     if (p.style === 'dash') diag(o, 'warning', LEGACY);
-    const raw = (p.style === 'indent' ? lines.slice(o, p.term ? c : c + 1).map(l => stripCols(l, 4))
+    const raw = (p.style === 'indent' ? lines.slice(o, p.term ? c : c + 1).map(l => stripCols(l, p.w!))
       : lines.slice(o + 1, c)).join('\n');
     let data: Record<string, unknown> = {};
     try {
