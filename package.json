@@ -5,8 +5,12 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "bin": { "plandown": "dist/cli.js" },
-  "files": ["dist"],
+  "bin": {
+    "plandown": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc && node -e \"for (const f of ['index.html', 'style.css']) require('fs').copyFileSync('src/gui/' + f, 'dist/gui/' + f); require('fs').copyFileSync('src/plandown-format.md', 'dist/plandown-format.md'); require('fs').copyFileSync('node_modules/mermaid/dist/mermaid.min.js', 'dist/gui/mermaid.min.js')\"",
     "test": "npm run build && node --test \"dist/test/*.test.js\"",
@@ -18,6 +22,6 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "mermaid": "^12.3.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.3"
   }
 }
