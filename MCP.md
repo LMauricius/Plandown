@@ -1,70 +1,190 @@
-The core library would own all of the MCP logic, and each host only plugs in what it alone knows (what you're looking at, and how to open views). This is the same seam idea as the GUI's `api` object.
+# MCP server plan
+
+An MCP server lets Claude (or any MCP client) read and edit the tasks of a Plandown folder, and point the user's attention at tasks in an open VSCode window. The core library owns all MCP logic; each host only plugs in what it alone knows (what the user is looking at, and how to open views). This is the same seam idea as the GUI's `api` object.
+
+## Constraints
+
+- GUI code stays as it is, except for cleanup.
+- Existing operations keep their behavior. The library changes below only add optional `Op` fields and new helpers, and every current test must still pass unchanged.
+- Agents are expected to make many short edits, often to a part of a description, so small edits must be cheap in tokens and safe against concurrent changes by the user.
 
 ## Shape
 
 ```mermaid
 flowchart LR
-  P[Plandown store] --> M[mcp.ts handlers]
-  H[Host hooks: focus, open] --> M
-  M --> S[stdio: cli.js mcp dir]
-  M --> W[HTTP: /mcp on server.ts]
-  W --> E[VSCode extension]
-  W --> B[Browser GUI via serve]
+  C[Claude Code / MCP client] <-->|stdio| M[cli.js mcp dir: mcp.ts handlers]
+  M --> R[Plandown root, own instance]
+  M -->|one request per connection| E1[VSCode window A]
+  M -->|one request per connection| E2[VSCode window B]
 ```
 
-- **`src/mcp.ts`**: `mcp(pd, host?)`, where `host = { focus?(): Focus | undefined; open?(target): void }`. Without a host (stdio), it still serves data and edits.
-- **Transports:**
-  - `cli.js mcp <dir>` over stdio, which works with no VSCode.
-  - An `/mcp` route mounted on the existing `server.ts`, so the GUI and MCP share one port and one `Plandown`.
-- **Focus also works in the browser:** the GUI reports its current view through `api` (e.g. `POST /focus`), so plain `serve` gets "current task" as well.
+- **`src/mcp.ts`**: `mcp(pd: Plandown, { readOnly? })` returns the server; the host tools find hosts through the [host sockets](#host-sockets). Without a host, data and edits still work.
+- **Roots:** one server per root, so no tool takes a `root` argument. Several roots appear in Claude Code as several servers, each registered under its own name (`plandown-<slug>`, where the slug comes from the folder name and gets a numeric suffix on collision). Claude Code namespaces tools per server (`mcp__plandown-work__find`), so roots never mix.
+- **Transport:** `cli.js mcp <dir> [--read-only]` over stdio. The MCP client spawns it, so there is no port, token or stale registration. In this mode nothing may write to stdout except the protocol (`cli.js` logs with `console.log` in its other modes; the watcher already logs to stderr).
+- **Own `Plandown` instance with its watcher running** (`pd.watch`): the process reads and writes the files directly, and reads never see a stale database. Running alongside the extension's instance is safe (stale edits are refused, the watchers reload).
+- **Dependency:** the official MCP SDK as an optional dependency, loaded only by `cli.js mcp`, so library and GUI users do not install its dependency tree. The server uses the SDK's low-level `Server` with hand-written JSON Schemas (no zod); the checks in `edit.ts` remain the real validation. Server name and version come from `package.json`.
 
-## Functionality
+## Task text
 
-**Resources** (things you can @-mention in Claude Code):
-- `plandown://format`: the effective format (types, property schemas, link types and reverses, `$meta.roles`). This replaces most of the `plandown-format` skill at runtime, because it's the *resolved* format, built-in fallback included.
-- `plandown://task/{id}`: a resolved task (home location, props, description, edges in both directions, time rollup, diagnostics).
-- `plandown://focus`: the focused tab or view, plus the tasks selected in the tree. This is the answer to your original question.
-- `plandown://diagnostics` and `plandown://tree`.
-- Change notifications through resource subscriptions, driven by the store's watcher. I haven't checked how much of this Claude Code honors.
+Claude reads and writes a task as Markdown text, and every tool shares one view of it.
 
-**Tools:**
-- Read:
-  - `query`, which reuses the filter logic in `tree.ts`.
-  - `graph`, which returns a task's neighbourhood to depth n.
-  - `time`, which returns rollups and the timeline over a date range.
-  - `check`.
-- Write: `apply(op)`, mapped 1:1 onto the existing `Op` union (update, create, group, move, delete, link, unlink, start/stop/lap, log). The schema comes straight from the type. The server handles stale-edit retries, so Claude never patches line ranges itself. This is the biggest win: writes are validated and safe against concurrent edits.
-- Host-only (shown only when the host provides the hook): `open(target)` to open a task tab, graph or timeline. Claude can *show* you the result instead of describing it.
+- **Task text:** the home occurrence's title line, property block, description and link lists: the lines from the title to the end of `node.own`, trailing blank lines dropped. Subtask sections below it belong to their own tasks and are not part of it.
+- **Heading levels:** the title reads as level 1 (`# [Type] Title`) whatever its level on disk, and every other heading in the text shifts by the same amount; writes shift back. Headings come from the parser (`pf.heads` for reading, a parse of the new text for writing), so fenced code and YAML comments in property blocks never shift, as in `reshape`. A non-task heading at level 1 would end the task's section, so writes refuse it.
+- **Description:** the description texts only (the gaps between link lists), joined by a blank line. Link lists are read through `get` links and changed through `link`, `unlink` or an in-place edit.
+- **Subtasks in descriptions:** a task heading at level 2 or deeper inside written text is allowed. It becomes a subtask section, and the text after it (up to the next heading of its level or above) belongs to that subtask.
+- **Properties** appear in the task text exactly as written on disk (an indented or fenced YAML block).
 
-**Prompts** (these become slash commands such as `/mcp__plandown__focus`):
-- `focus`: pull the focused task into context.
-- `breakdown`: plan subtasks for the focused task, then `apply` them.
-- `status`: a progress and time report for a subtree.
+The GUI keeps its own convention (description headings relative to the title, `body` as one text per gap).
+
+## Resources
+
+- `plandown://format`: the effective format (types, property schemas, link types and reverses, `$meta.roles`), built-in fallback included. Claude Code reads it with its resource tools.
+
+There is no per-task resource: ids contain brackets and spaces, which make resource URIs awkward, and `get` covers the need.
+
+## Tools
+
+General rules (stated once in the server's [instructions](#server-instructions)):
+- Task ids are `[Type] Title`; they carry the title, so every result keyed by id already says what the task is. A rename changes the id.
+- A tree path is a node's `/`-separated stem relative to the root (`work/plan` for `work/plan.md` and the folder `work/plan/`); `''` is the root.
+- Plain text results (`outline`, `check`) are text; the others are compact JSON. Errors are tool errors (`isError`) carrying the message from `edit.ts` or the store.
+
+### Read
+
+- **`find({ text?, type?, done?, where?, under?, limit = 50 })`**: tasks in file order, as `{ id, match? }` entries plus the total count.
+  - `text`: a case-insensitive substring of the id or the description. When it matches only the description, `match` holds the first matching line (cut to 120 characters), so Claude can judge relevance without reading the description.
+  - `type`: one type name. `done`: compared with the `done` role's value; tasks whose type has no such role never match.
+  - `where`: property values that must match exactly (`{ "status": "open" }`).
+  - `under`: a task id (its Subtask descendants) or a tree path (tasks homed in files at or below it).
+  - No cursor: past the limit, Claude narrows the query.
+- **`outline({ under?, depth = 2, limit = 200 })`**: a compact indented outline, one row per line.
+  - Without `under` (or with a tree path) it follows the tree: folders and files as `- name/` and `- name.md`, nodes merged with their task as the task row, then top-level tasks; task rows expand through their Subtask links. With a task id, it starts at that task.
+  - Task row: `- [Type] Title`, then ` ✓` if done (types with the `done` role), then ` 2h/5h` (spent and effort totals from `db.totals`, when not both zero), then ` (+3)` if `depth` hides children.
+  - Shared subtasks appear under every parent; a task already on the current path is printed once more without children (cycles).
+  - Past `limit` rows, a last line says how many were left out.
+- **`get({ ids, fields?, props? })`**: one entry per id, `{ id, ...fields }`; an unknown id yields `{ id, error }` instead of failing the call. At most 50 ids.
+  - `fields`: any of `props`, `description`, `links`, a link type name (`Subtask`, `Blocks`, `Parent`, …), `text` and `diagnostics`. Default: `props`, `description` and `links`.
+  - `props`: the property names to return (default all). Names the task does not have are left out.
+  - `links`: every link of the task, grouped by link type name as the task itself would label it: outgoing edges under their type, incoming ones under their reverse (an incoming Subtask link is `Parent`). A link type name in `fields` returns only that group.
+  - `text`: the whole task text, exactly as in-place edits match it.
+  - `diagnostics`: those on the task text's lines, as `line: severity: message` strings.
+- **`check({ id?, file?, limit = 50 })`**: diagnostics as `file:line: severity: message` lines (the format of `cli.js check`), plus a count of those left out.
+
+### Write
+
+Absent in read-only mode.
+
+- **`update({ id, title?, type?, props?, description?, old?, new?, all? })`**:
+  - `title`, `type`: rename or retype (every occurrence, and the merged file and folder name).
+  - `props`: a merge patch (RFC 7386, recursive for nested maps): a value sets a key, `null` deletes it, omitted keys stay. An empty string deletes the key too, as `update` already does.
+  - `description`: replaces the whole description. The new text goes before the first link list and the other description gaps are emptied, so text that sat between or after lists moves above them. If the new text contains task headings, the part from the first one on goes after the link lists (at the end of `node.own`), so the lists stay with this task.
+  - `old`, `new`, `all`: an in-place edit of the task text, following Claude Code's Edit tool. `old` must be non-empty and match exactly (line endings normalized to `\n`), once unless `all` is set; otherwise the error says how many matches it found. `new` may be empty. The result is written literally, so whatever it adds (properties, link bullets, task headings) is parsed and validated like a hand edit, and problems come back as diagnostics.
+    - A replacement that changes the title line is applied as a rename: other occurrences and the merged file and folder follow. The line must still parse as a level-1 task heading.
+    - `old`/`new` cannot be combined with the other fields in one call (the in-place edit replaces the task text as one range).
+- **`create({ type, title, parent?, near?, file?, props?, description? })`**: one atomic write, the new heading together with its properties and description (written in that order; task headings in the description become subtasks). Placement as in the `create` op: under `parent`, else into the file `near` picks or `file`, else the first file.
+- **`move({ id, parent?, near?, before?, after? })`**: `before` and `after` take a sibling id (mapped to the op's `sibling` and `after`). At least one of `parent`, `near`, `before` or `after` is required. The op's GUI-only `path` and `from` are not exposed.
+- **`delete({ id })`**: removes every occurrence; nested subtask sections go with a removed heading.
+- **`link({ from, type, to })`**, **`unlink({ from, type, to })`**, **`group({ name, near? })`**: thin mappings onto their ops.
+- **`track({ id, action: 'start' | 'stop' | 'lap' | 'log', hours? })`**: the timer ops in one tool; `hours` only with `log`.
+
+Each write returns `{ id, files, removed?, diagnostics }`:
+- `id`: the task afterwards (the new id after a rename).
+- `files`: the files written, created, moved or deleted.
+- `removed`: the task ids that no longer exist (a `delete`, or a description edit that dropped a subtask heading).
+- `diagnostics`: only those the write introduced (the multiset of file, severity and message before and after), so old problems do not repeat on every call.
+
+On a stale-edit error the handler retries once. The store throws that error before writing, and every operation, the merge patch and the in-place edit included, is planned again against the reloaded state, so the retry is safe. An `old` that no longer matches after the reload is an error, never a guess.
+
+### Host
+
+Always registered (also in read-only mode), since a host may start later; without one they answer "no VSCode window shows this folder".
+
+- **`focus()`**: what the user looks at in this root:
+  - `view`: the active Plandown tab (`{ id }`, `{ path }` or `{ view: 'graph' | 'time' }`), if any.
+  - `selection`: the selected tree tasks.
+  - `editor`: the active text editor's `{ file, line, id? }`, where `id` is the innermost task whose occurrence contains the line.
+- **`open({ target, pin?, reveal? })`**: `target` is `{ id }`, `{ path }` or `{ view: 'graph' | 'time' }`. Opens a preview tab without taking the keyboard focus, so the user keeps typing in Claude Code; `pin` opens a pinned tab instead, `reveal` also reveals the row in the tree.
+
+### Annotations
+
+The read tools and `focus` are `readOnlyHint`; `update` and `delete` are `destructiveHint`; `open` is `idempotentHint`. Claude Code's permission rules can then gate them separately.
+
+## Server instructions
+
+The `instructions` field carries the shared rules once, so tool descriptions stay one line each:
+- The root's absolute path, so Claude picks the right server for a file it is editing.
+- Ids and tree paths, as above.
+- The task text view and its heading levels.
+- Reading strategy: decide from titles first (`find`, `outline`), then read links (`get` with `fields: ["links"]`), and read descriptions only for tasks that look relevant. Request only the properties needed.
+- Editing strategy: prefer `old`/`new` for small edits, `props` patches for properties, and `link`/`unlink` for links; `description` only for full rewrites.
+- Merge patch and in-place edit semantics, and the write result shape.
+- `plandown://format` holds the types, properties and link types.
+
+## Library changes
+
+All additive; the GUI keeps sending the fields it sends today.
+
+- **`Op.update`** gains `patch` (merge patch), `description`, and `old`/`new`/`all`. They are planned inside `edit.ts`, so they run in the store's queue against the current state: parallel tool calls on one task never lose an update, and an in-place edit whose `old` no longer matches fails instead of overwriting the user's changes. The GUI's full-set `props` and `body` stay as they are (see `KnownIssues-Edit.md`).
+- **`Op.create`** gains `props` and `description`, written with the heading in one edit.
+- **`markdown.ts`** gains the task text view (`taskText`, and its inverse for writing), shared by `get` and in-place edits.
+- **`db.ts`** takes `subtree` from `edit.ts` (exported, used by `move`, `find` and `outline`).
+- **New `query.ts`**: `find`, `outline` and the `get` field selection, pure functions over `Db` (and the parsed files for `text`), unit-tested without disk.
+- **`store.ts`** creates missing parent folders of a created file (fixes the `ENOENT` in `KnownIssues-Edit.md`).
+
+## Host sockets
+
+- **Endpoints:** every host (each VSCode window showing the root) listens on its own socket, `<hash>-<pid>`: in `$XDG_RUNTIME_DIR/plandown/` (fallback `os.tmpdir()/plandown-<uid>/`) on Unix, as `\\.\pipe\plandown-<hash>-<pid>` on Windows. The hash is the first 16 hex characters of SHA-256 over the root's `realpath` (lowercased on Windows, where VSCode reports drive letters in lower case), so the path stays far below the socket path limit.
+- **Protocol:** one newline-delimited JSON request and one reply per connection; no long-lived connection, no request ids, no reconnect logic. Replies are `{ ok: true, ... }` or `{ ok: false, error }`.
+  - `focus`: returns what `focus()` reports, plus `at` (when the window was last active).
+  - `open { target, pin?, reveal? }`: if the host does not know the target yet (the MCP process wrote it a moment ago and the host's watcher has not reloaded), it reloads once before opening.
+- **Host choice:** for each host tool call, the MCP process lists the endpoints for its root, asks each for `focus` (with a short timeout), and uses the one active most recently. An endpoint that refuses the connection is a leftover of a crashed host and is removed.
+- **Security:** the socket directory is created with mode 0700, and refused if it already exists with another owner or wider permissions (the `os.tmpdir()` fallback is shared). Socket files are mode 0600. Node cannot set an ACL on a Windows named pipe, so other local users may connect there. This risk is accepted for now (a connection can only read what the user is looking at and open tabs) and will be listed in a known-issues file with the implementation.
+- **Host-side API:** a small library function `hostSocket(root, { focus, open })` returning `close()`, which also unlinks the socket file, so the extension and other hosts share the implementation.
+
+## Context budget
+
+Tool definitions are sent with every request, and results stay in the context, so both are kept small:
+- Shared rules live once in the server's instructions; tool descriptions are one line each and schemas carry no repeated prose.
+- `find` returns ids with an optional matching line, `outline` is plain text, `get` returns only the requested fields and properties, writes return `{ id, files, removed?, diagnostics }`, never the database.
+- Read-only mode drops all write tools (8 of 14), not just rejects them.
 
 ## Extension controls
 
-- A setting such as `plandown.mcp.enabled`, plus a status-bar item to start or stop the server and show its port.
-- One server per window, on a random port with a random token.
-- **Registration:**
-  - For VSCode's own agents: `vscode.lm.registerMcpServerDefinitionProvider` (standard API, no config files).
-  - For Claude Code: a command that runs or copies `claude mcp add --transport http plandown <url> --header "Authorization: Bearer <token>"`, scoped to this project only.
-- Several roots per window: one server for the window, with a `root` argument on tools and resources (the same pattern as `?root=` in the virtual URIs).
+- Setting `plandown.mcp.readOnly` (on by default), passed as `--read-only` in the registered command.
+- One host socket per root and window; adding or removing a root opens or closes its socket, and deactivation closes them all.
+- `focus` reads `Panels.active()`, the tree view's selection and `vscode.window.activeTextEditor`; `at` updates on `window.onDidChangeWindowState`. `open` maps onto `Panels.openTask`, `openNode` and `openView` with `keep` set, so the keyboard focus stays where it is (`openView` gains the `keep` parameter the other two already have).
+- Registration:
+  - VSCode agents: `vscode.lm.registerMcpServerDefinitionProvider`, returning one stdio definition per root.
+  - Claude Code: a command that copies one `claude mcp add plandown-<slug> -- node <shim> mcp <dir>` line per root. The shim lives in the extension's global storage and imports the current `cli.js` from a path the extension writes there on activation, so registrations survive extension updates. The extension never writes user config.
 
-## What the skills become
+## Skills
 
-- `plandown-format`: mostly superseded by `plandown://format`. Keep a short version for editing the format file itself.
-- `plandown-tasks`: still needed when Claude edits `.md` files directly (no server running). With MCP it shrinks to "prefer `apply`".
+- `plandown-format`: mostly superseded by the `format` resource. Keep a short version for editing the format file itself.
+- `plandown-tasks`: still needed when Claude edits `.md` files directly. With MCP it shrinks to "prefer the write tools".
 
-## Must-haves
+## Tests
 
-- **Auth on `/mcp`:** a bearer token plus `Host` and `Origin` checks (DNS rebinding). Add the same checks to the GUI routes, because `server.ts` is exposed today too. I'll note that as a known issue if you agree.
-- **Read-only mode** (`--read-only` and a setting), for people who want Claude to look but not touch.
-- **Size limits:** `query` and `graph` need paging and depth caps, so a big folder can't flood the context.
+- **Task text:** heading shifts for titles at levels 1 to 6; fenced code and every property block style left unshifted; read and write round-trip byte-identical.
+- **`update`:** merge patch (set, delete, nested, empty string); `description` with link lists between and after gaps, and with task headings; `old`/`new` with zero, one and several matches, with `all`, across the property block and link lists, and changing the title line (rename with other occurrences and a merged file); parallel patches to one task through `Plandown.apply` keeping both.
+- **`create`** with props and description, into a missing subfolder.
+- **`find`, `outline`, `get`:** filters, `under` by id and by path, depth cut and `(+n)`, cycles, field and property selection, link grouping by reverse name.
+- **`mcp.ts`:** handlers called directly on a temp folder: write results (new diagnostics only, `removed`), stale retry, read-only tool list.
+- **Host sockets:** two hosts with different `at`, a leftover socket file, no host.
 
-Unresolved questions:
-- Use the official MCP SDK (one dependency, keeps up with spec changes) or hand-roll JSON-RPC (no dependency, but protocol drift becomes your debt)? I'd go with the SDK.
-- Writes on by default, or opt-in?
-- Should the browser GUI report focus too, or only the extension?
-- Should the extension register itself with Claude Code automatically (it would write user config), or only offer a copy command?
+## Order of work
 
-I didn't check how Claude Code handles resource subscriptions or @-mentions of HTTP resources. Test both before relying on `plandown://focus` updating live.
+1. Library: task text view, the new `update` and `create` fields, `query.ts`, `subtree` move, missing parent folders; tests for each, with the existing suite unchanged.
+2. `mcp.ts` with read and write tools, `cli.js mcp` over stdio, handler tests.
+3. Host sockets: library `hostSocket`, client side in `mcp.ts`, host tools.
+4. Extension: settings, registration and shim, host sockets.
+
+## Future
+
+- **Incremental reload:** after a write, parse only the written files again (from the lines just written) and rebuild the database from the cached parses; a plan with folder changes or a pruned file still does a full load. The watcher skips the reload when every changed file matches its parsed text (the store's own writes). Today every write reloads the whole folder, once in the writing process and once in every other instance.
+- **GUI on the new fields:** the GUI sending props patches and in-place description edits would close the overwrite issue in `KnownIssues-Edit.md`.
+- **Windows pipe access:** a per-host token in a user-only file, if the accepted risk above stops being acceptable.
+- Prompts, resource subscriptions (a live `focus` resource), the browser GUI as a host, and an HTTP transport with auth for remote or shared use; the handlers are transport-agnostic.
+
+## Known gap outside MCP
+
+`server.ts` blocks rebinding and cross-origin writes, but any local process can read `/api/state` and `/api/events` without a token (see `KnownIssues-Server.md`).
