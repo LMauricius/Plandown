@@ -126,7 +126,13 @@ test('queries: find, outline, get and check', async () => {
     { id: 'x', error: 'No task x' },
   ]);
   assert.deepEqual(get(ctx, { ids: ['needle'], fields: ['text', 'diagnostics'] }), [{ id: 'needle', text: '# [N] Needle\n    bad: 1', diagnostics: ['2: warning: [N] does not declare property "bad"'] }]);
-  assert.deepEqual(get(ctx, { ids: ['c'], fields: ['Parent', 'id', 'Blocks'] }), [{ id: 'c', links: { Parent: ['a'], id: [], Blocks: [] } }], 'link type names fill links only');
+  assert.deepEqual(get(ctx, { ids: ['c'], fields: ['Parent', 'Blocks'] }), [{ id: 'c', links: { Parent: ['a'], Blocks: [] } }], 'link type names fill links only');
+  assert.deepEqual(get(ctx, { ids: ['b'], fields: ['file'] }), [{ id: 'b', file: 'a.md:12' }]);
+  assert.throws(() => get(ctx, { ids: ['c'], fields: ['Blokcs'] }), /Unknown field or link type "Blokcs"; known: .*Blocked by/, 'a misspelled field fails');
+  assert.throws(() => find(ctx, { type: 'X' }), /Unknown task type "X"; known: T, N/);
+  assert.throws(() => find(ctx, { where: { nope: 1 } }), /Unknown property "nope"/);
+  assert.deepEqual(find(ctx, { where: { bad: 1 } }).tasks, [{ id: 'needle' }], 'undeclared properties tasks carry are known');
+  assert.throws(() => check(ctx, { file: 'nope.md' }), /Unknown file "nope.md"/);
   assert.deepEqual(get(ctx, { ids: ['c'], fields: ['type', 'title'] }), [{ id: 'c', type: 'T', title: 'C' }]);
   assert.equal(get(ctx, { ids: ['a'] })[0].description, 'Has a needle here.');
   assert.equal(check(ctx, { id: 'needle' }), 'a.md:24: warning: [N] does not declare property "bad"');
@@ -137,7 +143,7 @@ test('mcp tools: write results report new diagnostics only, stale edits retry, r
   const d = folder({ 'a.md': '# [Task] A\n    oops: 1\n\n## [Task] B\n' });
   const pd = await Plandown.open(d);
   assert.deepEqual(await run(pd, 'update', { id: 'a', props: { effort: 1 } }), { id: 'a', files: ['a.md'], diagnostics: [] }, 'the old warning is not repeated');
-  assert.deepEqual(await run(pd, 'link', { from: 'b', type: 'Nope', to: 'a' }).catch(e => e.message), 'Link "Nope" of [Task] cannot target [Task]');
+  assert.match(await run(pd, 'link', { from: 'b', type: 'Nope', to: 'a' }).catch(e => e.message), /^\[Task\] has no link type "Nope"; it has Subtask, Parent$/);
   assert.deepEqual(await run(pd, 'update', { id: 'b', old: '# [Task] B', new: '# [Task] B\n    bad: x' }),
     { id: 'b', files: ['a.md'], diagnostics: ['a.md:6: warning: [Task] does not declare property "bad"'] });
   assert.deepEqual(await run(pd, 'delete', { id: 'a' }), { id: 'a', files: ['a.md'], removed: ['a', 'b'], diagnostics: [] });

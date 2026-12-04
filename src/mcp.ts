@@ -38,7 +38,7 @@ function newDiagnostics(before: Db, after: Db): string[] {
 
 /** Server instructions: the rules every tool shares, sent once instead of in every tool description. */
 const instructions = (root: string, readOnly: boolean) => `Plandown task database at ${root}: tasks stored in Markdown files.
-- Task ids are short slugs ("c-crash" for "[Bug] C++ crash"), stable across renames; Markdown refers to tasks as "[Type] Title" or "#id [Type] Title". Tree paths are /-separated stems relative to the root ("work/plan" is work/plan.md and the folder work/plan/; "" is the root).
+- Task ids are short slugs ("c-crash" for "[Bug] C++ crash"); a rename keeps the id only when the type has an id role (writes return the id afterwards). Markdown refers to tasks as "[Type] Title" or "#id [Type] Title". Tree paths are /-separated stems relative to the root ("work/plan" is work/plan.md and the folder work/plan/; "" is the root).
 - Task text: a task's title line, property block, description and link lists. The title reads as "# [Type] Title" whatever its level on disk, and other headings shift along (description headings start at "##"). Subtask sections below it are not part of it; a "## [Type] Title" heading written into a text or description starts a subtask section.
 - Reading: decide from titles first (outline; find with fields ["title"] or context), then links (get with fields ["links"]); read descriptions only of relevant tasks and request only the properties you need.${readOnly ? '\n- This server is read-only.' : `
 - Editing: small changes with update old/new (exact match in the task text, as a file edit; once unless "all"); properties with update props, a merge patch (null or "" deletes a key, maps merge); links with link/unlink; description only for full rewrites. Problems are reported, not refused: fix new diagnostics.
@@ -72,12 +72,12 @@ export function tools(pd: Plandown, { readOnly = false } = {}): Tool[] {
   };
 
   const read: Tool[] = [
-    { name: 'find', description: 'Tasks matching every filter (text: anywhere in the task text as written; under: subtasks of a task; path: homed below a tree path), as ids with the fields of get you request, context lines around text matches, and the total.',
+    { name: 'find', description: 'Tasks matching every filter (text: anywhere in the task text as written; done: only types with a done role; under: subtasks of a task; path: homed below a tree path), as ids with the fields of get you request, context lines around text matches, and the total.',
       inputSchema: schema({ text: str, type: str, done: { type: 'boolean' }, where: obj, under: str, path: str, limit: int, fields: strs, props: strs, context: int }),
       annotations: READ, run: a => find(pd.ctx, a) },
-    { name: 'outline', description: 'Indented outline of the tree (folders, files, tasks with subtasks), of a tree path or of a task\'s subtasks; rows "id: [Type] Title ✓ spent/effort", fields picks among id, task, done, time.',
+    { name: 'outline', description: 'Indented outline of the tree (folders, files, tasks with subtasks), of a tree path or of a task\'s subtasks; rows "id: [Type] Title ✓ spent/effort" (hours, subtasks included), fields picks among id, task, done, time.',
       inputSchema: schema({ under: str, path: str, depth: int, limit: int, fields: strs }), annotations: READ, run: a => outline(pd.ctx, a) },
-    { name: 'get', description: 'Fields of tasks: type, title, props, description, links (all, or only the groups of link type names given as fields), text, diagnostics (default props, description, links).',
+    { name: 'get', description: 'Fields of tasks: type, title, props, description, links (all, or only the groups of link type names given as fields), text, diagnostics, file (path:line of its heading) (default props, description, links).',
       inputSchema: schema({ ids: strs, fields: strs, props: strs }, 'ids'), annotations: READ, run: a => get(pd.ctx, a as never) },
     { name: 'check', description: 'Diagnostics (file:line: severity: message) of the folder, one file or one task.',
       inputSchema: schema({ id: str, file: str, limit: int }), annotations: READ, run: a => check(pd.ctx, a) },

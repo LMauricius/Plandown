@@ -4,7 +4,7 @@
  * and descriptions use the task text view of `markdown.ts`.
  */
 import { descText, taskEnd, taskText, type Diagnostic } from './markdown.js';
-import { roleValue, SUBTASK } from './format.js';
+import { PARENT, roleValue, SUBTASK } from './format.js';
 import { subtree, taskOf, type Edge, type Task } from './db.js';
 import { baseName, fileStem, findNode, type TreeNode } from './tree.js';
 import { homeOcc, type Ctx } from './edit.js';
@@ -46,13 +46,26 @@ const linkName = (e: Edge, id: string) => e.from === id ? e.type : e.reverse ?? 
 export const diagLine = (d: Diagnostic) => `${d.file}:${d.line + 1}: ${d.severity}: ${d.message}`;
 
 /** Fields `get` and `find` know besides link type names. */
-const FIELDS = new Set(['type', 'title', 'props', 'description', 'links', 'text', 'diagnostics']);
+const FIELDS = new Set(['type', 'title', 'props', 'description', 'links', 'text', 'diagnostics', 'file']);
 
-/** Field and property selection of `get`/`find`, checked (arguments arrive from untrusted clients). */
-function pick(a: { fields?: unknown; props?: unknown }, def: string[]): { fields: string[]; names?: Set<string> } {
+/** Error for an unknown name, listing the known ones: a misspelled name must fail, not match nothing (agents read "none"). */
+const unknown = (what: string, name: string, known: Iterable<string>) => new Error(`Unknown ${what} "${name}"; known: ${[...new Set(known)].join(', ')}`);
+
+/** Link names tasks can carry (`linkName`): built-in, declared by the format (both directions), and those of loaded edges. */
+function linkNames(ctx: Ctx): Set<string> {
+  const out = new Set([SUBTASK, PARENT]);
+  for (const t of Object.values(ctx.db.format.types)) for (const [l, to] of Object.entries(t.links)) { out.add(l); Object.values(to).forEach(r => out.add(r)); }
+  for (const e of ctx.db.edges) { out.add(e.type); out.add(e.reverse ?? `${e.type} (reverse)`); }
+  return out;
+}
+
+/** Field and property selection of `get`/`find` (with `ctx`: unknown fields must be link names), checked (arguments arrive from untrusted clients). */
+function pick(a: { fields?: unknown; props?: unknown }, def: string[], ctx?: Ctx): { fields: string[]; names?: Set<string> } {
   if (a.fields !== undefined && !Array.isArray(a.fields)) throw new Error('"fields" must list field names');
   if (a.props !== undefined && !Array.isArray(a.props)) throw new Error('"props" must list property names');
-  return { fields: a.fields ? a.fields.map(String) : def, names: a.props && new Set(a.props.map(String)) };
+  const fields = a.fields ? a.fields.map(String) : def, links = ctx && fields.some(f => !FIELDS.has(f)) && linkNames(ctx);
+  for (const f of fields) if (links && !FIELDS.has(f) && !links.has(f)) throw unknown('field or link type', f, [...FIELDS, ...links]);
+  return { fields, names: a.props && new Set(a.props.map(String)) };
 }
 
 /**
@@ -72,6 +85,7 @@ function entry(ctx: Ctx, t: Task, { fields, names }: ReturnType<typeof pick>): R
     else if (f === 'props') out.props = names ? Object.fromEntries(Object.entries(t.props).filter(([k]) => names.has(k))) : t.props;
     else if (f === 'description') out.description = descText(pf, node);
     else if (f === 'text') out.text = taskText(pf, node);
+    else if (f === 'file') out.file = `${pf.file}:${node.line + 1}`;
     else if (f === 'diagnostics') {
       const end = taskEnd(pf, node);
       out.diagnostics = ctx.db.diagnostics.filter(d => d.file === pf.file && d.line >= node.line && d.line < end)
@@ -97,10 +111,15 @@ export interface FindArgs {
  */
 export function find(ctx: Ctx, a: FindArgs = {}): { tasks: Record<string, unknown>[]; total: number } {
   const limit = count(a.limit, 50, 500), n = count(a.context, 0, 50), text = typeof a.text === 'string' ? a.text.toLowerCase() : '';
-  const inScope = scope(ctx, a), where = Object.entries(a.where ?? {}), sel = pick(a, []);
+  const inScope = scope(ctx, a), where = Object.entries(a.where ?? {}), sel = pick(a, [], ctx), tasks = Object.values(ctx.db.tasks);
+  // Names are known when the format declares them or a task carries them (unknown types and undeclared properties still load)
+  const types = Object.values(ctx.db.format.types);
+  if (a.type !== undefined && !ctx.db.format.types[a.type] && !tasks.some(t => t.type === a.type)) throw unknown('task type', String(a.type), types.map(t => t.name));
+  for (const [k] of where)
+    if (!types.some(t => Object.hasOwn(t.props, k)) && !tasks.some(t => Object.hasOwn(t.props, k))) throw unknown('property', k, types.flatMap(t => Object.keys(t.props)));
   const out: Record<string, unknown>[] = [];
   let total = 0;
-  for (const t of Object.values(ctx.db.tasks)) {
+  for (const t of tasks) {
     if ((a.type !== undefined && t.type !== a.type) || (typeof a.done === 'boolean' && doneOf(ctx, t) !== a.done) || !inScope(t)
       || where.some(([k, v]) => JSON.stringify(t.props[k]) !== JSON.stringify(v))) continue;
     let match: string | undefined;
@@ -174,7 +193,7 @@ export interface GetArgs { ids: string[]; fields?: string[]; props?: string[] }
 /** One entry per id (at most 50), `{ id, ...fields }` (`entry`; default `props`, `description`, `links`); an unknown id yields `{ id, error }`. */
 export function get(ctx: Ctx, a: GetArgs): Record<string, unknown>[] {
   if (!Array.isArray(a?.ids) || !a.ids.length || a.ids.length > 50) throw new Error('"ids" must list 1 to 50 task ids');
-  const sel = pick(a, ['props', 'description', 'links']);
+  const sel = pick(a, ['props', 'description', 'links'], ctx);
   return a.ids.map(id => {
     let t: Task;
     try { t = need(ctx, id); } catch (e) { return { id, error: (e as Error).message }; }
@@ -191,7 +210,10 @@ export interface CheckArgs { id?: string; file?: string; limit?: number }
 export function check(ctx: Ctx, a: CheckArgs = {}): string {
   const limit = count(a.limit, 50, 1000);
   let ds = ctx.db.diagnostics;
-  if (a.file !== undefined) ds = ds.filter(d => d.file === a.file);
+  if (a.file !== undefined) {
+    if (!ctx.db.files.includes(a.file) && !ds.some(d => d.file === a.file)) throw unknown('file', String(a.file), ctx.db.files);
+    ds = ds.filter(d => d.file === a.file);
+  }
   if (a.id !== undefined) {
     const occ = ctx.occ.get(need(ctx, a.id).id)!;
     ds = ds.filter(d => occ.some(({ pf, node }) => d.file === pf.file && d.line >= node.line && d.line < (node.kind === 'heading' ? taskEnd(pf, node) : node.line + 1)));

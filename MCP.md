@@ -47,7 +47,7 @@ There is no per-task resource; `get` covers the need.
 ## Tools
 
 General rules (stated once in the server's [instructions](#server-instructions)):
-- Tools name tasks by their short ids (`Task.anchor`, see [Task ids](Database.md#task-ids)): `c-crash` for `[Bug] C++ crash`. Ids survive renames (Plandown pins them), so an id Claude noted earlier stays valid. The full `[Type] Title` form appears only in Markdown (task texts, descriptions, outline rows) and is never accepted as an id. A shared id names no task; using it is an error that points to `check`.
+- Tools name tasks by their short ids (`Task.anchor`, see [Task ids](Database.md#task-ids)): `c-crash` for `[Bug] C++ crash`. Ids survive renames when the type has the `id` role (Plandown pins them); otherwise an id follows its title, and every write returns the id afterwards. The full `[Type] Title` form appears only in Markdown (task texts, descriptions, outline rows) and is never accepted as an id. A shared id names no task; using it is an error that points to `check`.
 - A tree path is a node's `/`-separated stem relative to the root (`work/plan` for `work/plan.md` and the folder `work/plan/`); `''` is the root.
 - Plain text results (`outline`, `check`) are text; the others are compact JSON. Errors are tool errors (`isError`) carrying the message from `edit.ts` or the store.
 
@@ -67,11 +67,12 @@ General rules (stated once in the server's [instructions](#server-instructions))
   - Shared subtasks appear under every parent; a task already on the current path is printed once more without children (cycles).
   - Past `limit` rows, a last line says how many were left out.
 - **`get({ ids, fields?, props? })`**: one entry per id, `{ id, ...fields }`; an unknown id yields `{ id, error }` instead of failing the call. At most 50 ids.
-  - `fields`: any of `type`, `title`, `props`, `description`, `links`, link type names (`Subtask`, `Blocks`, `Parent`, …), `text` and `diagnostics`. Default: `props`, `description` and `links`.
+  - `fields`: any of `type`, `title`, `props`, `description`, `links`, link type names (`Subtask`, `Blocks`, `Parent`, …), `text`, `diagnostics` and `file`. Default: `props`, `description` and `links`. A name that is neither a field nor a link type of the format or of a loaded link is an error listing the known names; so are an unknown `type` or `where` property in `find` and an unknown `file` in `check`.
   - `props`: the property names to return (default all). Names the task does not have are left out.
   - `links`: every link of the task as short ids, grouped by link type name as the task itself would label it: outgoing edges under their type, incoming ones under their reverse (an incoming Subtask link is `Parent`). Link type names in `fields` (without `links`) return `links` with only those groups; a group the task lacks is an empty list.
   - `text`: the whole task text, exactly as in-place edits match it.
   - `diagnostics`: those on the task text's lines, as `line: severity: message` strings.
+  - `file`: `path:line` of the task's home heading, as `check` prints locations.
 - **`check({ id?, file?, limit = 50 })`**: diagnostics as `file:line: severity: message` lines (the format of `cli.js check`), plus a count of those left out.
 
 ### Write

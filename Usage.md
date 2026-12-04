@@ -41,7 +41,7 @@ The address bar follows what you look at, so you can bookmark a view, share it w
 | `/graph` | The Graph tab |
 | `/time` | The Time tab |
 
-The `<id>` is the task's short id: `[Task] Offline mode` becomes `offline-mode` (see [Task ids](Database.md#task-ids)). Ids survive renames, so a bookmarked view keeps working after the task is renamed.
+The `<id>` is the task's short id: `[Task] Offline mode` becomes `offline-mode` (see [Task ids](Database.md#task-ids)). When the format has the `id` role, ids survive renames, so a bookmarked view keeps working after the task is renamed.
 
 ## Tasks tab
 

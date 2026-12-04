@@ -601,7 +601,10 @@ function link(ctx: Ctx, op: Extract<Op, { op: 'link' }>): Plan {
   const a = need(ctx, op.from), b = need(ctx, op.to), type = op.type;
   if (a.id === b.id) throw new Error('A task cannot link to itself');
   if (typeof type !== 'string') throw new Error('Link type must be a string');
-  if (type !== SUBTASK && type !== PARENT && !(b.type in (ctx.db.format.types[a.type]?.links[type] ?? {})))
+  const links = ctx.db.format.types[a.type]?.links ?? {};
+  if (type !== SUBTASK && type !== PARENT && !Object.hasOwn(links, type))
+    throw new Error(`[${a.type}] has no link type "${type}"; it has ${[SUBTASK, PARENT, ...Object.keys(links)].join(', ')}`);
+  if (type !== SUBTASK && type !== PARENT && !(b.type in links[type]))
     throw new Error(`Link "${type}" of [${a.type}] cannot target [${b.type}]`);
 
   // Items of `from`'s lists of this type (Subtask: unlabeled ones too), wherever `from` occurs
