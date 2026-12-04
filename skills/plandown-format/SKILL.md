@@ -7,7 +7,7 @@ description: Read and interpret a Plandown `plandown-format.md` file (task types
 
 A Plandown folder is a task database made of plain Markdown files. The file `plandown-format.md` at the **root** of the folder is its schema. A file with that name in a subfolder is ignored and treated as nothing special.
 
-When a Plandown MCP server for the folder is connected, its `plandown://format` resource holds the effective format already interpreted (built-in fallback and roles included); read that instead. This skill remains the reference for editing the format file itself.
+When a Plandown MCP server for the folder is connected, its `format` tool returns the effective format already interpreted (built-in fallback and roles included); call that instead. This skill remains the reference for editing the format file itself.
 
 Always read the format file before writing tasks. Nothing outside it is allowed, apart from the built-in `Subtask` / `Parent` links. A folder without the file uses the built-in format: the `[*]` section below plus a plain `[Task]` type.
 

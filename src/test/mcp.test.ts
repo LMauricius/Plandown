@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { check, find, get, hostSocket, outline, parseMarkdown, parseTaskText, Plandown, taskText, tools } from '../index.js';
+import { check, find, formatText, get, hostSocket, outline, parseMarkdown, parseTaskText, Plandown, taskText, tools } from '../index.js';
 
 const read = (d: string, f: string) => readFileSync(join(d, f), 'utf8');
 const folder = (files: Record<string, string>) => {
@@ -137,6 +137,9 @@ test('queries: find, outline, get and check', async () => {
   assert.equal(get(ctx, { ids: ['a'] })[0].description, 'Has a needle here.');
   assert.equal(check(ctx, { id: 'needle' }), 'a.md:24: warning: [N] does not declare property "bad"');
   assert.equal(check(ctx, { file: 'g/h.md' }), 'No diagnostics');
+  assert.equal(formatText(ctx), 'Subtask/Parent link any two tasks.\n\n# [T] t\n- done: boolean, role done\n- effort: number, role effort\n- s: string\nBlocks: T (reverse: Blocked by)\n\n# [N] note');
+  const f = await Plandown.open(folder({ 'plandown-format.md': '# [*] all\n    done: boolean\n\n# [A] a\n    p:\n      type: number\n      enum: [1, 2]\n      description: P\n\nRel:\n- [A] Rel\n- [B] Back\n\n# [B] b\n\nBack:\n- [A] Rel\n' }));
+  assert.equal(formatText(f.ctx), 'Subtask/Parent link any two tasks.\n\n# [*]\n- done: boolean, role done\n\n# [A] a\n- p: number, one of 1, 2: P\nRel: A (reverse: Rel); B (reverse: Back)\n\n# [B] b\nBack: A (reverse: Rel)', 'shared properties once, targets grouped by reverse');
 });
 
 test('mcp tools: write results report new diagnostics only, stale edits retry, read-only drops writes', async () => {
@@ -162,8 +165,8 @@ test('mcp tools: write results report new diagnostics only, stale edits retry, r
   assert.deepEqual((await run(pd, 'link', { from: 'x-2', type: 'Subtask', to: 'x' })).id, 'x-2');
   assert.ok(read(d, 'a.md').endsWith('## [Task] x\n    id: x-2\n\n- #x [Task] X\n'));
 
-  assert.deepEqual(tools(pd, { readOnly: true }).map(t => t.name), ['find', 'outline', 'get', 'check', 'focus', 'open']);
-  assert.equal(tools(pd).length, 14);
+  assert.deepEqual(tools(pd, { readOnly: true }).map(t => t.name), ['find', 'outline', 'get', 'check', 'format', 'focus', 'open']);
+  assert.equal(tools(pd).length, 15);
 });
 
 test('host sockets: the most recently active host answers; leftovers are removed; no host is an error', async () => {

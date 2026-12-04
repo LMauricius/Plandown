@@ -1,10 +1,10 @@
 /**
- * Read queries over a loaded folder for agents (`mcp.ts`): `find`, `outline`, `get` and `check`. Pure functions over a
+ * Read queries over a loaded folder for agents (`mcp.ts`): `find`, `outline`, `get`, `check` and `formatText`. Pure functions over a
  * `Ctx`, so they are testable without disk. Tasks are named by their short ids (`Task.anchor`) in and out; task texts
  * and descriptions use the task text view of `markdown.ts`.
  */
 import { descText, taskEnd, taskText, type Diagnostic } from './markdown.js';
-import { PARENT, roleValue, SUBTASK } from './format.js';
+import { PARENT, roleValue, SUBTASK, type TaskType } from './format.js';
 import { subtree, taskOf, type Edge, type Task } from './db.js';
 import { baseName, fileStem, findNode, type TreeNode } from './tree.js';
 import { homeOcc, type Ctx } from './edit.js';
@@ -199,6 +199,34 @@ export function get(ctx: Ctx, a: GetArgs): Record<string, unknown>[] {
     try { t = need(ctx, id); } catch (e) { return { id, error: (e as Error).message }; }
     return { id, ...entry(ctx, t, sel) };
   });
+}
+
+/**
+ * The effective format as text shaped like `plandown-format.md`, resolved: a `# [Type] description` section per type with
+ * `- name: type, role r, one of …: description` property rows and `Link: Target, … (reverse: R)` lines. With several
+ * types, properties every type declares alike (schema and role) are listed once under `# [*]`.
+ */
+export function formatText(ctx: Ctx): string {
+  const types = Object.values(ctx.db.format.types);
+  if (!types.length) return 'No task types';
+  // Property row of a type; equal rows across all types are the shared ones
+  const row = (t: TaskType, k: string) => {
+    const p = t.props[k], role = Object.entries(t.roles).find(([, v]) => v === k)?.[0];
+    return `- ${k}: ${[p.type, role && `role ${role}`, p.enum && `one of ${p.enum.join(', ')}`].filter(Boolean).join(', ')}${p.description ? `: ${p.description}` : ''}`;
+  };
+  const shared = new Set(types.length < 2 ? [] : Object.keys(types[0].props).filter(k => types.every(t => k in t.props && row(t, k) === row(types[0], k))));
+  const out = [`${SUBTASK}/${PARENT} link any two tasks.`];
+  if (shared.size) out.push('', '# [*]', ...[...shared].map(k => row(types[0], k)));
+  for (const t of types) {
+    out.push('', `# [${t.name}] ${t.description}`.trimEnd(), ...Object.keys(t.props).filter(k => !shared.has(k)).map(k => row(t, k)));
+    // Targets grouped by their reverse: `Blocks: Task, Bug (reverse: Blocked by)`
+    for (const [link, to] of Object.entries(t.links)) {
+      const byRev = new Map<string, string[]>();
+      for (const [target, rev] of Object.entries(to)) byRev.set(rev, [...byRev.get(rev) ?? [], target]);
+      out.push(`${link}: ${[...byRev].map(([rev, ts]) => `${ts.join(', ')} (reverse: ${rev})`).join('; ')}`);
+    }
+  }
+  return out.join('\n');
 }
 
 export interface CheckArgs { id?: string; file?: string; limit?: number }

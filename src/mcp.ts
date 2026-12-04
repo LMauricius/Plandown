@@ -6,7 +6,7 @@
 import { readFile } from 'node:fs/promises';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StaleError, type Plandown } from './store.js';
-import { check, diagLine, find, get, need, outline } from './query.js';
+import { check, diagLine, find, formatText, get, need, outline } from './query.js';
 import { activeHost, request } from './host.js';
 import type { Db } from './db.js';
 import type { Op } from './edit.js';
@@ -43,7 +43,7 @@ const instructions = (root: string, readOnly: boolean) => `Plandown task databas
 - Reading: decide from titles first (outline; find with fields ["title"] or context), then links (get with fields ["links"]); read descriptions only of relevant tasks and request only the properties you need.${readOnly ? '\n- This server is read-only.' : `
 - Editing: small changes with update old/new (exact match in the task text, as a file edit; once unless "all"); properties with update props, a merge patch (null or "" deletes a key, maps merge); links with link/unlink; description only for full rewrites. Problems are reported, not refused: fix new diagnostics.
 - Writes return {id, files, removed?, diagnostics}: id is the task afterwards, diagnostics only those the write introduced.`}
-- Resource plandown://format: task types, their properties and roles, link types and their reverses.
+- format: task types, their properties and roles, link types and their reverses; read it before writing properties or links.
 - focus and open: what the user looks at in VSCode, and opening pages there without taking the keyboard focus.`;
 
 // ---- Tools ----
@@ -81,6 +81,8 @@ export function tools(pd: Plandown, { readOnly = false } = {}): Tool[] {
       inputSchema: schema({ ids: strs, fields: strs, props: strs }, 'ids'), annotations: READ, run: a => get(pd.ctx, a as never) },
     { name: 'check', description: 'Diagnostics (file:line: severity: message) of the folder, one file or one task.',
       inputSchema: schema({ id: str, file: str, limit: int }), annotations: READ, run: a => check(pd.ctx, a) },
+    { name: 'format', description: 'The folder\'s effective format, shaped like plandown-format.md: types with property rows (type, role, allowed values), link types with targets and reverses.',
+      inputSchema: schema({}), annotations: READ, run: () => formatText(pd.ctx) },
   ];
 
   const target = { type: 'object', properties: { id: str, path: str, view: { enum: ['graph', 'time'] } } };
@@ -147,7 +149,7 @@ export async function mcp(pd: Plandown, opts: { readOnly?: boolean } = {}): Prom
   const [{ Server }, T] = await Promise.all([import('@modelcontextprotocol/sdk/server/index.js'), import('@modelcontextprotocol/sdk/types.js')]);
   const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const list = tools(pd, opts);
-  const server = new Server({ name: 'plandown', version }, { capabilities: { tools: {}, resources: {} }, instructions: instructions(pd.dir, !!opts.readOnly) });
+  const server = new Server({ name: 'plandown', version }, { capabilities: { tools: {} }, instructions: instructions(pd.dir, !!opts.readOnly) });
 
   server.setRequestHandler(T.ListToolsRequestSchema, () => ({ tools: list.map(({ run, ...t }) => t) }));
   server.setRequestHandler(T.CallToolRequestSchema, async req => {
@@ -159,13 +161,6 @@ export async function mcp(pd: Plandown, opts: { readOnly?: boolean } = {}): Prom
     } catch (e) {
       return { content: [{ type: 'text', text: (e as Error).message }], isError: true };
     }
-  });
-  server.setRequestHandler(T.ListResourcesRequestSchema, () => ({
-    resources: [{ uri: 'plandown://format', name: 'format', description: 'Task types, properties, roles and link types of this folder', mimeType: 'application/json' }],
-  }));
-  server.setRequestHandler(T.ReadResourceRequestSchema, req => {
-    if (req.params.uri !== 'plandown://format') throw new Error(`Unknown resource ${req.params.uri}`);
-    return { contents: [{ uri: req.params.uri, mimeType: 'application/json', text: JSON.stringify(pd.db.format) }] };
   });
   return server;
 }

@@ -40,9 +40,7 @@ The GUI keeps its own convention (description headings relative to the title, `b
 
 ## Resources
 
-- `plandown://format`: the effective format (types, property schemas, link types and reverses, `$meta.roles`), built-in fallback included. Claude Code reads it with its resource tools.
-
-There is no per-task resource; `get` covers the need.
+None. The effective format is the `format` tool, since every client calls tools while few agents read resources unprompted; `get` covers per-task needs.
 
 ## Tools
 
@@ -74,6 +72,7 @@ General rules (stated once in the server's [instructions](#server-instructions))
   - `diagnostics`: those on the task text's lines, as `line: severity: message` strings.
   - `file`: `path:line` of the task's home heading, as `check` prints locations.
 - **`check({ id?, file?, limit = 50 })`**: diagnostics as `file:line: severity: message` lines (the format of `cli.js check`), plus a count of those left out.
+- **`format()`**: the effective format as text shaped like `plandown-format.md`: a `# [Type] description` section per type with `- name: type, role r, one of …: description` property rows and `Link: Target, … (reverse: R)` lines. With several types, properties every type declares alike are listed once under `# [*]`.
 
 ### Write
 
@@ -124,7 +123,7 @@ The `instructions` field carries the shared rules once, so tool descriptions sta
 - Reading strategy: decide from titles first (`outline`, `find` with `fields: ["title"]` or `context`), then read links (`get` with `fields: ["links"]`), and read descriptions only for tasks that look relevant. Request only the properties needed.
 - Editing strategy: prefer `old`/`new` for small edits, `props` patches for properties, and `link`/`unlink` for links; `description` only for full rewrites.
 - Merge patch and in-place edit semantics, and the write result shape.
-- `plandown://format` holds the types, properties and link types.
+- `format` lists the types, properties and link types.
 
 ## Library changes
 
@@ -167,7 +166,7 @@ Tool definitions are sent with every request, and results stay in the context, s
 
 ## Skills
 
-- `plandown-format`: mostly superseded by the `format` resource. Keep a short version for editing the format file itself.
+- `plandown-format`: mostly superseded by the `format` tool. Keep a short version for editing the format file itself.
 - `plandown-tasks`: still needed when Claude edits `.md` files directly. With MCP it shrinks to "prefer the write tools".
 
 ## Tests
