@@ -157,7 +157,8 @@ Tool definitions are sent with every request, and results stay in the context, s
 - `focus` reads `Panels.active()`, the tree view's selection and `vscode.window.activeTextEditor`; `at` updates on `window.onDidChangeWindowState`. `open` maps onto `Panels.openTask`, `openNode` and `openView` with `keep` set, so the keyboard focus stays where it is (`openView` gains the `keep` parameter the other two already have).
 - Registration:
   - VSCode agents: `vscode.lm.registerMcpServerDefinitionProvider`, returning one stdio definition per root.
-  - Claude Code: a command that copies one `claude mcp add plandown-<slug> -- node <shim> mcp <dir>` line per root. The shim lives in the extension's global storage and imports the current `cli.js` from a path the extension writes there on activation, so registrations survive extension updates. The extension never writes user config.
+  - Claude Code: when Claude Code is used (its extension installed, or `~/.claude` present) and a root has no server naming it (workspace `.mcp.json`, or `~/.claude.json` user/local scope), the extension asks to add one to the workspace folder's `.mcp.json`. Plandown entries (args `<launcher> mcp <dir>`, launcher = our shim or name `plandown-*`) that differ from the wanted ones (vanished or renamed root, duplicate, old args or launcher) trigger a second prompt to update them; nothing is rewritten without consent, and other entries are never touched. Both prompts run after each rescan and read-only change. "Don't Ask Again" is stored in workspace state: per root, or per file + exact stale entries.
+  - A command also copies one `claude mcp add plandown-<slug> -- node <shim> mcp <dir>` line per root, for other scopes. The shim lives in the extension's global storage and imports the current `cli.js` from a path the extension writes there on activation, so registrations survive extension updates.
 
 ## Skills
 

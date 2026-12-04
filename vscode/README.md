@@ -81,7 +81,11 @@ Every running timer of every database appears in the status bar with its task ti
 
 ## Agents (MCP)
 
-Every database is offered to AI agents as an MCP server named `plandown-<folder>`. VSCode's own agents find the servers automatically. For Claude Code, run **Plandown: Copy Claude Code MCP Commands** and paste the copied `claude mcp add` lines into a terminal; they keep working across extension updates.
+Every database is offered to AI agents as an MCP server named `plandown-<folder>`. VSCode's own agents find the servers automatically.
+
+When Claude Code is in use (its VSCode extension is installed, or `~/.claude` exists) and a database has no Claude Code server yet, the extension offers to add one to the `.mcp.json` of its workspace folder. Claude Code asks you to approve the new server the next time it starts there. Later, when a Plandown entry of `.mcp.json` goes out of date (its database no longer exists or was renamed, the read-only setting changed, or it runs an older launcher), the extension offers to update it. It never changes an entry without asking, and never touches entries of other servers. To stop using a server, delete its entry. **Don't Ask Again** remembers your answer in this workspace: for a database, or for those exact outdated entries.
+
+The entries hold paths of this machine, so `.mcp.json` is better left out of version control. To register a database elsewhere (user scope, or another project), run **Plandown: Copy Claude Code MCP Commands** and paste the copied `claude mcp add` lines into a terminal. Both kinds of registration keep working across extension updates.
 
 The servers are read-only unless **`plandown.mcp.readOnly`** is turned off. Agents can always see what you are looking at (the focused Plandown tab, the selected tree rows and the line of the active text editor) and open tabs without taking the keyboard focus. With several VSCode windows on the same database, they talk to the one used most recently.
 

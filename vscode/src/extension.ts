@@ -4,7 +4,8 @@
  * The extension host loads CommonJS while the library is ESM, so the library is loaded with a dynamic `import()`.
  */
 import * as vscode from 'vscode';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Host, Op, Plandown } from 'plandown' with { 'resolution-mode': 'import' };
 import { basesOf, TaskTree, typeDecorations, type Item } from './tree.js';
@@ -74,6 +75,24 @@ function report(root: Root): void {
 const clock = (ms: number) => { const t = Math.floor(ms / 1000); return [t / 3600, (t / 60) % 60, t % 60].map(x => String(Math.floor(x)).padStart(2, '0')).join(':'); };
 
 const isItem = (a: unknown): a is Item => typeof a === 'object' && a !== null && 'kind' in a && 'root' in a;
+
+/** A server entry of Claude Code's MCP configuration (`.mcp.json`, `~/.claude.json`); read from files others write, so every field is checked. */
+type McpEntry = { command?: unknown; args?: unknown };
+
+/** Text of a file, or undefined when it doesn't exist; other read errors throw (the caller must then not overwrite the file). */
+const readText = (path: string) => readFile(path, 'utf8').catch(e => { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw e; });
+
+/** Parsed JSON of an optional config file someone else owns: undefined when missing, unreadable or invalid (only read, never written back). */
+const readJson = async (path: string): Promise<any> => { try { const t = await readText(path); return t === undefined ? undefined : JSON.parse(t); } catch { return undefined; } };
+
+/** Whether a parsed JSON value is an object (not null or an array): config files are checked before their fields are used. */
+const obj = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Whether `path` is `dir` or inside it. */
+const under = (path: string, dir: string) => path === dir || path.startsWith(dir + sep);
+
+/** Whether Claude Code is used on this machine: its VSCode extension is installed, or its CLI has made its home folder. */
+const claudeUsed = async () => !!vscode.extensions.getExtension('anthropic.claude-code') || !!(await stat(join(homedir(), '.claude')).catch(() => undefined))?.isDirectory();
 
 /** Shell quoting for the copied `claude mcp add` lines: POSIX single quotes, double quotes on Windows. */
 const quote = (s: string) => process.platform === 'win32' ? `"${s}"` : `'${s.replace(/'/g, `'\\''`)}'`;
@@ -235,9 +254,114 @@ export async function activate(ctx: vscode.ExtensionContext) {
         [cli, 'mcp', roots[i].uri.fsPath, ...ro ? ['--read-only'] : []], { ELECTRON_RUN_AS_NODE: 1 }, version));
     },
   }));
-  // Other clients (Claude Code): the launcher and the current cli.js path in global storage; failures only affect copied registrations
+  // Other clients (Claude Code): the launcher and the current cli.js path in global storage; failures only affect registrations outside VSCode
   mkdir(ctx.globalStorageUri.fsPath, { recursive: true }).then(() => Promise.all([writeFile(shim, SHIM), writeFile(join(ctx.globalStorageUri.fsPath, 'cli-path'), cli)]))
     .catch(e => vscode.window.showWarningMessage(`Plandown: cannot write the MCP launcher: ${(e as Error).message}`));
+
+  // ---- MCP: Claude Code registration in .mcp.json ----
+
+  // Plandown entries run `mcp` through our shim, or through anything under a `plandown-` name (older launchers, hand-made
+  // entries). The extension changes them only with the user's consent, and never touches other entries
+  const isPlandown = ([name, e]: [string, McpEntry]) => Array.isArray(e?.args) && e.args[1] === 'mcp' && (e.args[0] === shim || name.startsWith('plandown-'));
+  const entryOf = (r: Root) => ({ command: 'node', args: [shim, 'mcp', r.uri.fsPath, ...readOnly() ? ['--read-only'] : []] });
+  const folderOf = (r: Root) => vscode.workspace.getWorkspaceFolder(r.uri)?.index;
+  const nameOf = (r: Root) => serverNames()[roots.indexOf(r)];
+  let mcpWrites = Promise.resolve();
+
+  /** A workspace folder's `.mcp.json` (Claude Code reads it from the folder it starts in): text (undefined when missing) and entries; throws when it isn't an MCP configuration. */
+  const readMcp = async (ws: vscode.WorkspaceFolder) => {
+    const path = join(ws.uri.fsPath, '.mcp.json'), text = await readText(path), file = text === undefined ? {} : JSON.parse(text);
+    if (!obj(file) || file.mcpServers !== undefined && !obj(file.mcpServers)) throw new Error('not an MCP configuration');
+    return { path, text, file, cur: (file.mcpServers ?? {}) as Record<string, McpEntry> };
+  };
+
+  /** A folder's Plandown entries as they should be: one per root they name that is still a root of this folder, under its current name and with current args (other keys kept; the first of duplicates wins). */
+  const wanted = (ws: vscode.WorkspaceFolder, cur: Record<string, McpEntry>) => {
+    const out: Record<string, McpEntry> = {};
+    for (const [, e] of Object.entries(cur).filter(isPlandown)) {
+      const r = roots.find(r => r.uri.fsPath === (e.args as unknown[])[2] && folderOf(r) === ws.index);
+      if (r) out[nameOf(r)] ??= { ...e, ...entryOf(r) };
+    }
+    return out;
+  };
+
+  /** Names of a folder's Plandown entries that differ from `wanted`: vanished root, duplicate, old name or old args. */
+  const staleOf = (cur: Record<string, McpEntry>, want: Record<string, McpEntry>) => Object.entries(cur).filter(isPlandown)
+    .filter(([n, e]) => !want[n] || e.command !== want[n].command || JSON.stringify(e.args) !== JSON.stringify(want[n].args)).map(([n]) => n);
+
+  /**
+   * Replaces a folder's entries with `f` of them. Writes run one at a time on a fresh read; a file is written only when its
+   * text changes, and deleted once it holds nothing. A file that can't be read or parsed is left alone.
+   */
+  const updateMcp = (ws: vscode.WorkspaceFolder, f: (cur: Record<string, McpEntry>) => Record<string, McpEntry>) => mcpWrites = mcpWrites.then(async () => {
+    try {
+      const { path, text, file, cur } = await readMcp(ws), next = f(cur), out: Record<string, unknown> = { ...file, mcpServers: next };
+      if (!Object.keys(next).length) delete out.mcpServers;
+      const outText = Object.keys(out).length ? JSON.stringify(out, null, 2) + '\n' : undefined;
+      if (outText !== text) await (outText === undefined ? unlink(path) : writeFile(path, outText));
+    } catch (e) {
+      vscode.window.showWarningMessage(`Plandown: cannot update .mcp.json of ${ws.name}: ${(e as Error).message}`);
+    }
+  });
+
+  /** Puts `add` into `entries`, skipping (with a warning) names taken by entries that aren't to be replaced. */
+  const merge = (entries: Record<string, McpEntry>, add: Record<string, McpEntry>) => {
+    for (const [n, e] of Object.entries(add))
+      if (n in entries) vscode.window.showWarningMessage(`Plandown: .mcp.json already has an MCP server named ${n}; it was left as it is.`);
+      else entries[n] = e;
+    return entries;
+  };
+
+  /**
+   * Root paths Claude Code already starts a server for: an entry whose args name the root, in a workspace folder's
+   * `.mcp.json`, or in `~/.claude.json` (user scope, or local scope of a folder holding the root; `claude mcp add` writes there).
+   */
+  const registered = async () => {
+    const home = await readJson(join(homedir(), '.claude.json'));
+    const scopes: [string, unknown][] = [['', home?.mcpServers], ...Object.entries(home?.projects ?? {}).map(([dir, p]): [string, unknown] => [dir, (p as any)?.mcpServers])];
+    for (const ws of vscode.workspace.workspaceFolders ?? []) scopes.push(['', (await readJson(join(ws.uri.fsPath, '.mcp.json')))?.mcpServers]);
+    return (root: string) => scopes.some(([dir, s]) => (!dir || under(root, dir)) && obj(s)
+      && Object.values(s).some((e: McpEntry) => Array.isArray(e?.args) && e.args.includes(root)));
+  };
+
+  /** Prompt keys the user declined for this workspace (stored) or dismissed in this session: root paths, or a file's stale entries. */
+  const declined = new Set(ctx.workspaceState.get<string[]>('plandown.mcp.declined', [])), dismissed = new Set<string>();
+  const asked = (key: string) => declined.has(key) || dismissed.has(key);
+  /** Asks; true on `yes`, else remembers `keys` (stored on "Don't Ask Again"). */
+  const consent = async (message: string, yes: string, keys: string[]) => {
+    const pick = await vscode.window.showInformationMessage(message, yes, "Don't Ask Again");
+    if (pick === yes) return true;
+    for (const k of keys) (pick ? declined : dismissed).add(k);
+    if (pick) await ctx.workspaceState.update('plandown.mcp.declined', [...declined]);
+    return false;
+  };
+  let asking = false;
+
+  /** Offers to fix outdated Plandown entries of each `.mcp.json`, then to add the roots Claude Code has no server for (when it is used here); one prompt at a time. */
+  const askClaude = async () => {
+    if (asking) return;
+    asking = true;
+    try {
+      await mcpWrites;
+      // Outdated entries: the key holds them as found, so the same entries changed later are asked about again
+      for (const ws of vscode.workspace.workspaceFolders ?? []) {
+        const m = await readMcp(ws).catch(() => undefined);   // unreadable files are reported when written
+        const bad = m ? staleOf(m.cur, wanted(ws, m.cur)) : [], key = m && `${m.path}\n${JSON.stringify(bad.map(n => [n, m.cur[n]]))}`;
+        if (!bad.length || asked(key!)) continue;
+        if (await consent(`Plandown: ${vscode.workspace.asRelativePath(m!.path, true)} has outdated or obsolete Plandown MCP servers (${bad.join(', ')}). Update them?`, 'Update', [key!]))
+          await updateMcp(ws, cur => merge(Object.fromEntries(Object.entries(cur).filter(x => !isPlandown(x))), wanted(ws, cur)));
+      }
+      // Roots without a server
+      if (!roots.length || !await claudeUsed()) return;
+      const known = await registered();
+      const ask = roots.filter(r => folderOf(r) !== undefined && !known(r.uri.fsPath) && !asked(r.uri.fsPath));
+      if (!ask.length || !await consent(`Plandown: let Claude Code use ${ask.map(r => vscode.workspace.asRelativePath(r.uri, true)).join(', ')} through MCP${readOnly() ? ' (read-only)' : ''}? This adds ${ask.length > 1 ? 'servers' : 'a server'} to .mcp.json.`, 'Add', ask.map(r => r.uri.fsPath))) return;
+      for (const ws of vscode.workspace.workspaceFolders ?? [])
+        await updateMcp(ws, cur => merge({ ...cur }, Object.fromEntries(ask.filter(r => roots.includes(r) && folderOf(r) === ws.index).map(r => [nameOf(r), entryOf(r)]))));
+    } finally { asking = false; }
+  };
+  // Roots or the read-only setting changed: offer what .mcp.json lacks
+  ctx.subscriptions.push(mcpChanged.event(askClaude));
 
   // ---- Commands ----
 
@@ -286,7 +410,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
   reg('plandown.done', (item: Item) => tree.setDone(item, true));
   reg('plandown.undone', (item: Item) => tree.setDone(item, false));
   reg('plandown.refresh', load);
-  // One `claude mcp add` line per root; the extension never writes the user's MCP configuration itself
+  // One `claude mcp add` line per root, for registrations outside the workspace's .mcp.json (user scope, other projects)
   reg('plandown.copyMcpCommands', async () => {
     if (!roots.length) return vscode.window.showInformationMessage('Plandown: no plandown-format.md found in the workspace.');
     const names = serverNames();
