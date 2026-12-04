@@ -1,15 +1,67 @@
 ---
 name: plandown-tasks
-description: Write and edit tasks in Plandown Markdown files (`[Type] Title` headings, YAML property blocks, subtask and labeled link lists of references) so they stay valid against `plandown-format.md`. Use whenever creating, editing, moving, linking or deleting tasks in any `.md` file of a folder whose root holds `plandown-format.md`.
+description: Read, write and edit tasks of a Plandown folder (a folder whose root holds `plandown-format.md`, or one served by a `plandown-…` MCP server), through the Plandown MCP tools (`find`, `outline`, `get`, `update`, `create`, `link`, `move`, `batch`, …) when available, else by editing the Markdown files directly (`[Type] Title` headings, YAML property blocks, subtask and labeled link lists). Use whenever looking up, creating, editing, moving, linking, completing or deleting tasks there.
 ---
 
-# Writing Plandown task files
+# Working with Plandown tasks
 
 A Plandown folder is a task database: every `.md` file under it (except hidden ones and the root `plandown-format.md`) holds tasks, and all files together form one database. The files are the only source of truth; there is no index to update.
 
-**When a Plandown MCP server for the folder is connected** (tools such as `find`, `get` and `update` of a server named `plandown-…`), prefer its tools over editing files: they keep every occurrence, file name and link list consistent and report new problems. This skill applies when editing the files directly.
+**First, know the format.** Use only the task types, properties and link types it declares, plus the built-in `Subtask` / `Parent` links. With the MCP server, call its `format` tool; otherwise read `plandown-format.md` (see the `plandown-format` skill).
 
-**First, read `plandown-format.md`** (see the `plandown-format` skill). Use only the task types, properties and link types it declares, plus the built-in `Subtask` / `Parent` links. Properties under the format's `[*]` heading belong to every type.
+## Choosing the route
+
+1. **MCP server (preferred).** A server named `plandown-…` whose instructions name the folder as its root (several roots mean several servers; a file belongs to the deepest root containing it). Its tools keep every occurrence, file and folder name, id and link list consistent, refuse to overwrite concurrent changes, and report the problems each write introduced. Follow [Using the MCP tools](#using-the-mcp-tools).
+2. **Files directly.** Use this route when no server covers the folder, when its tools fail to connect, or when the server is read-only (it lists no write tools) and the user asks for a change. Follow [Editing the files directly](#editing-the-files-directly). A read-only server still reads more cheaply than the files do: locate tasks with it, and `get` with the field `file` gives the `path:line` of a task's home heading.
+
+## Using the MCP tools
+
+Tools name tasks by short ids (`c-crash`), never by `[Type] Title`. Take ids from `find`, `outline`, `get` or `focus`. A rename changes the id unless the type has an `id` role; the write then returns the new id, and later calls must use it.
+
+### Reading
+
+Read in rising cost and stop once the answer is clear.
+
+| Need | Call |
+|---|---|
+| Overview of a folder, file or task | `outline` with `path` or `under`, a small `depth` |
+| Tasks by title words | `find` with `text` and `fields: ["title"]` (one line per task) |
+| Judge text matches without reading the tasks | `find` with `text` and `context: 1` or more |
+| Filter | `find` with `type`, `done`, `where`, `under`, `path`; page with `offset` |
+| Links | `get` with `fields: ["links"]`, or only the link type names needed |
+| A few properties | `get` with `fields: ["props"]` and `props: [...]` |
+| Exact text before an in-place edit | `get` with `fields: ["text"]` |
+| What the user is looking at ("this task") | `focus` |
+| Problems | `check` (whole folder, `file` or `id`; format file problems appear without `file`) |
+
+### Writing
+
+| Action | Call |
+|---|---|
+| Create | `create` with `type`, `title`, `parent` (or `near` / `file`), `props`, `description`. Search for the title first (`find` with `type`, `text`, `fields: ["title"]`): an existing `[Type] Title` would merge. |
+| Small text change (a sentence, a property line, a link bullet) | `update` with `old` / `new`, copied from `get` `text`. The title reads as `# [Type] Title` and description headings start at `##`, whatever their levels on disk. `old` must match once, unless `all` is set; it cannot be combined with other `update` fields. |
+| Properties | `update` with `props`, a merge patch: a value sets a key, `null` deletes it, other keys stay. |
+| Mark done | `update` with `props: { <done role property>: true }` (the property `format` lists with `role done`). |
+| Rewrite the whole description | `update` with `description`. Text between or after link lists moves above them. |
+| Rename or retype | `update` with `title` / `type`; every occurrence and a merged file or folder follow. |
+| Link / unlink | `link` / `unlink` with `from`, `type`, `to`. The type must be declared by `from`'s type (or be `Subtask` / `Parent`); for a one-directional link seen from the target, swap `from` and `to` and use the declared name. |
+| Move or reparent | `move` with `parent`, `near` (tree path), `before` or `after` (a sibling id). |
+| Delete | `delete`. It removes nested subtask sections too: check `outline` with `under` first, and ask before deleting subtasks. |
+| Timer | `track` with `start`, `stop`, `lap`, or `log` and `hours`. Never write the timer property. |
+| One change to many tasks | `update` with `ids` (up to 200); failures do not stop the others. |
+| Several different changes | `batch` with `ops: [{ "tool": "create", ... }, { "tool": "link", ... }]`, run in order, stopping at the first error. A created task's id is its title's slug unless taken: refer to it in later ops only when `get` showed that id unknown beforehand. |
+
+### After each write
+
+- `"OK"` means nothing to report. Otherwise the result holds `id` (the task's id when it changed), `removed` (ids that no longer exist) and `diagnostics` (only problems this write introduced).
+- Fix every reported diagnostic. Problems are reported, not refused, so a bad property or link is already on disk.
+- An unexpected `removed` id means a subtask heading was dropped (usually by `description` or `old` / `new`): restore it.
+- An `old` that no longer matches means the user changed the task meanwhile: read `text` again and retry. Never guess.
+- To show a result to the user in VSCode, `open` it; the keyboard focus stays where it is.
+
+## Editing the files directly
+
+The rest of this skill describes the files themselves. Follow it when editing them; it also explains what the MCP tools write.
 
 ## Tasks and identity
 
@@ -132,4 +184,4 @@ Make surgical edits; leave all unrelated lines byte for byte unchanged.
 2. Every referenced task has its own heading; no accidental merges from reused titles.
 3. Properties exist only at the home occurrence; every block is closed.
 4. Every link list has its label above it, and no list accidentally continues another one.
-5. If the `plandown` CLI is available, run `plandown check <folder>`; fix every error it reports for lines you touched (`file:line` diagnostics, non-zero exit on errors).
+5. Run the MCP server's `check` (it reloads changed files by itself), or `plandown check <folder>` when the CLI is available; fix every error it reports for lines you touched (`file:line` diagnostics; the CLI exits non-zero on errors).

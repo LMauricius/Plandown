@@ -1,15 +1,22 @@
 ---
 name: plandown-format
-description: Read and interpret a Plandown `plandown-format.md` file (task types, property schemas, link types and their reverses) and derive what it allows in task files. Use before writing or editing tasks in a Plandown folder (any folder whose root holds `plandown-format.md`), when asked which types, properties or links are valid, or when changing the format file itself.
+description: Read and interpret a Plandown format (task types, property schemas, link types and their reverses), from the `format` tool of a `plandown-…` MCP server or the `plandown-format.md` file, and derive what it allows in task files. Use before writing or editing tasks in a Plandown folder (one whose root holds `plandown-format.md`, or one served by a `plandown-…` MCP server), when asked which types, properties or links are valid, or when changing the format file itself.
 ---
 
 # Understanding `plandown-format.md`
 
 A Plandown folder is a task database made of plain Markdown files. The file `plandown-format.md` at the **root** of the folder is its schema. A file with that name in a subfolder is ignored and treated as nothing special.
 
-When a Plandown MCP server for the folder is connected, its `format` tool returns the effective format already interpreted (built-in fallback and roles included); call that instead. This skill remains the reference for editing the format file itself.
+**With a Plandown MCP server for the folder** (a `plandown-…` server whose instructions name the folder as its root), call its `format` tool instead of reading the file. It returns the effective format already interpreted, built-in fallback and roles included:
 
-Always read the format file before writing tasks. Nothing outside it is allowed, apart from the built-in `Subtask` / `Parent` links. A folder without the file uses the built-in format: the `[*]` section below plus a plain `[Task]` type.
+- `Subtask/Parent link any two tasks.` heads the text.
+- `# [Type] description` opens each type; `# [*]` lists the properties every type declares alike.
+- `- name: type, role r, one of a, b: description` is a property row (the role, allowed values and description appear only when set).
+- `Link: Target, Target (reverse: R)` is a link type with its allowed target types and the name the target sees.
+
+The server has no tool that changes the format: edit `plandown-format.md` directly as described below, then run the server's `check` without a `file` argument (format file problems appear there; the server reloads changed files by itself).
+
+Always know the format before writing tasks. Nothing outside it is allowed, apart from the built-in `Subtask` / `Parent` links. A folder without the file uses the built-in format: the `[*]` section below plus a plain `[Task]` type.
 
 ## Structure
 
@@ -85,7 +92,7 @@ So `[Bug] X` → `Blocked by` → `[Task] Y` requires `Blocked by:` with `- [Tas
 
 ## Deriving the allowed vocabulary
 
-Before editing tasks, build this table from the format file (mentally or in your notes):
+Before editing tasks, build this table from the format file or the `format` tool's output (mentally or in your notes):
 
 - **Types:** every `# [<Type>]` heading.
 - **Properties per type:** the `[*]` ones plus the type's own; their types, enums and roles.
@@ -107,4 +114,4 @@ When adding or editing declarations:
 
 Problems never block loading; they become diagnostics. Format file errors include: duplicate types, invalid property schemas, redeclared `[*]` properties, links under `[*]`, invalid roles, unlabeled lists, unknown target types, and contradicting reverse declarations.
 
-If the `plandown` CLI is available, run `plandown check <folder>` after any change. It prints `file:line` diagnostics and exits non-zero on errors. Without it, re-check the reverse rule by hand for every entry you touched.
+After any change, run the MCP server's `check`, or `plandown check <folder>` when the CLI is available. Both print `file:line` diagnostics; the CLI exits non-zero on errors. Without it, re-check the reverse rule by hand for every entry you touched.

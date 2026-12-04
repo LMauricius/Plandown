@@ -169,8 +169,9 @@ Tool definitions are sent with every request, and results stay in the context, s
 
 ## Skills
 
-- `plandown-format`: mostly superseded by the `format` tool. Keep a short version for editing the format file itself.
-- `plandown-tasks`: still needed when Claude edits `.md` files directly. With MCP it shrinks to "prefer the write tools".
+Both skills cover the MCP route first and keep the direct file route as the fallback (no server, a failed connection, or a read-only server when a change is asked for).
+- `plandown-format`: explains the `format` tool's output; the format file itself has no write tool, so its editing rules stay, followed by `check`.
+- `plandown-tasks`: picks the route, then maps needs to read calls (cheapest first) and actions to write calls, with what to do after each write result. The file rules stay below it, since they also explain what the tools write.
 
 ## Tests
 
