@@ -55,6 +55,7 @@ flowchart LR
 - `shiftHeads` is now parser-based (writes); reads shift from `pf.heads` with a binary search (`shifted`), so loading stays O(range) per gap.
 - `get` diagnostics are numbered within the task text (1 = title line), so they point into `text`. `outline` stops counting left-out rows at 10000 (shared subtasks make deep outlines exponential). Limits are capped (find 500, outline 2000 rows / depth 10, check 1000).
 - Body edits under a kept property block get a blank line (`update`, only when no props edit is planned; the GUI always sends props, so its output is unchanged).
+- `get` (user choice, 2026-12-03): link type names as fields go inside `links`, never top-level keys, so no field name can clash with `id`/`error`. `cli mcp` stops the watcher on stdin end instead of `process.exit` (in-flight writes finish). Store temp files are `<file>.<pid>-<seq>.plandown-tmp` (two processes or two stores may write one file).
 - Skills only gained a pointer to the MCP tools/resource; they are still needed for direct file edits.
 
 ## Roadmap

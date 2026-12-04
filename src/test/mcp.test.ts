@@ -112,10 +112,11 @@ test('queries: find, outline, get and check', async () => {
   assert.equal(outline(ctx, { depth: 1 }), '- a.md (+2)\n- g/ (+1)');
 
   assert.deepEqual(get(ctx, { ids: ['[T] C', 'x'], fields: ['links', 'Parent', 'Blocked by', 'props'], props: ['done'] }), [
-    { id: '[T] C', links: { Parent: ['[T] A'], 'Blocked by': ['[T] A'], Subtask: ['[T] A'] }, Parent: ['[T] A'], 'Blocked by': ['[T] A'], props: {} },
+    { id: '[T] C', links: { Parent: ['[T] A'], 'Blocked by': ['[T] A'], Subtask: ['[T] A'] }, props: {} },
     { id: 'x', error: 'No task x' },
   ]);
   assert.deepEqual(get(ctx, { ids: ['[N] Needle'], fields: ['text', 'diagnostics'] }), [{ id: '[N] Needle', text: '# [N] Needle\n    bad: 1', diagnostics: ['2: warning: [N] does not declare property "bad"'] }]);
+  assert.deepEqual(get(ctx, { ids: ['[T] C'], fields: ['Parent', 'id', 'Blocks'] }), [{ id: '[T] C', links: { Parent: ['[T] A'], id: [], Blocks: [] } }], 'link type names fill links only');
   assert.equal(get(ctx, { ids: ['[T] A'] })[0].description, 'Has a needle here.');
   assert.equal(check(ctx, { id: '[N] Needle' }), 'a.md:24: warning: [N] does not declare property "bad"');
   assert.equal(check(ctx, { file: 'g/h.md' }), 'No diagnostics');

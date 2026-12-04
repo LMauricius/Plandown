@@ -65,9 +65,9 @@ General rules (stated once in the server's [instructions](#server-instructions))
   - Shared subtasks appear under every parent; a task already on the current path is printed once more without children (cycles).
   - Past `limit` rows, a last line says how many were left out.
 - **`get({ ids, fields?, props? })`**: one entry per id, `{ id, ...fields }`; an unknown id yields `{ id, error }` instead of failing the call. At most 50 ids.
-  - `fields`: any of `props`, `description`, `links`, a link type name (`Subtask`, `Blocks`, `Parent`, …), `text` and `diagnostics`. Default: `props`, `description` and `links`.
+  - `fields`: any of `props`, `description`, `links`, link type names (`Subtask`, `Blocks`, `Parent`, …), `text` and `diagnostics`. Default: `props`, `description` and `links`.
   - `props`: the property names to return (default all). Names the task does not have are left out.
-  - `links`: every link of the task, grouped by link type name as the task itself would label it: outgoing edges under their type, incoming ones under their reverse (an incoming Subtask link is `Parent`). A link type name in `fields` returns only that group.
+  - `links`: every link of the task, grouped by link type name as the task itself would label it: outgoing edges under their type, incoming ones under their reverse (an incoming Subtask link is `Parent`). Link type names in `fields` (without `links`) return `links` with only those groups; a group the task lacks is an empty list.
   - `text`: the whole task text, exactly as in-place edits match it.
   - `diagnostics`: those on the task text's lines, as `line: severity: message` strings.
 - **`check({ id?, file?, limit = 50 })`**: diagnostics as `file:line: severity: message` lines (the format of `cli.js check`), plus a count of those left out.

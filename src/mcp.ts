@@ -71,7 +71,7 @@ export function tools(pd: Plandown, { readOnly = false } = {}): Tool[] {
       annotations: READ, run: a => find(pd.ctx, a) },
     { name: 'outline', description: 'Indented outline of the tree (folders, files, tasks with subtasks), of a tree path or of a task\'s subtasks.',
       inputSchema: schema({ under: str, depth: int, limit: int }), annotations: READ, run: a => outline(pd.ctx, a) },
-    { name: 'get', description: 'Fields of tasks: props, description, links, a link type name, text, diagnostics (default props, description, links).',
+    { name: 'get', description: 'Fields of tasks: props, description, links (all, or only the groups of link type names given as fields), text, diagnostics (default props, description, links).',
       inputSchema: schema({ ids: strs, fields: strs, props: strs }, 'ids'), annotations: READ, run: a => get(pd.ctx, a as never) },
     { name: 'check', description: 'Diagnostics (file:line: severity: message) of the folder, one file or one task.',
       inputSchema: schema({ id: str, file: str, limit: int }), annotations: READ, run: a => check(pd.ctx, a) },
@@ -83,7 +83,7 @@ export function tools(pd: Plandown, { readOnly = false } = {}): Tool[] {
       inputSchema: schema({}), annotations: READ, run: async () => { const f = { ...(await host()).focus }; delete f.ok; delete f.at; return f; } },
     { name: 'open', description: 'Opens a task ({id}), tree path ({path}) or view in VSCode as a preview tab, keeping the keyboard focus; pin keeps the tab, reveal shows the tree row.',
       inputSchema: schema({ target, pin: { type: 'boolean' }, reveal: { type: 'boolean' } }, 'target'),
-      annotations: { idempotentHint: true, openWorldHint: false },
+      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
       run: async a => {
         const t = a.target, n = t && typeof t === 'object' ? ['id', 'path', 'view'].filter(k => typeof t[k] === 'string').length : 0;
         if (n !== 1) throw new Error('"target" must be one of {id}, {path} or {view}');

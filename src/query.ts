@@ -121,8 +121,8 @@ const FIELDS = new Set(['props', 'description', 'links', 'text', 'diagnostics'])
 
 /**
  * One entry per id (at most 50) with the requested fields (default `props`, `description`, `links`); an unknown id yields
- * `{ id, error }`. `links` groups every link by its name as the task labels it; a link type name as a field returns only
- * that group. `text` is the task text; `diagnostics` those on its lines, numbered within it (1: the title line).
+ * `{ id, error }`. `links` groups every link by its name as the task labels it; link type names as fields fill `links`
+ * with only those groups (empty when the task has none). `text` is the task text; `diagnostics` those on its lines, numbered within it (1: the title line).
  */
 export function get(ctx: Ctx, a: GetArgs): Record<string, unknown>[] {
   if (!Array.isArray(a?.ids) || !a.ids.length || a.ids.length > 50) throw new Error('"ids" must list 1 to 50 task ids');
@@ -132,18 +132,19 @@ export function get(ctx: Ctx, a: GetArgs): Record<string, unknown>[] {
     const t = typeof id === 'string' ? ctx.db.tasks[id] : undefined;
     if (!t) return { id, error: `No task ${String(id)}` };
     const { pf, node } = homeOcc(ctx, t), out: Record<string, unknown> = { id };
-    const groups: Record<string, string[]> = {};
+    const groups: Record<string, string[]> = {}, named = fields.filter(f => !FIELDS.has(f));
     for (const e of ctx.db.edges) if (e.from === id || e.to === id) (groups[linkName(e, id)] ??= []).push(e.from === id ? e.to : e.from);
+    if (fields.includes('links')) out.links = groups;
+    else if (named.length) out.links = Object.fromEntries(named.map(n => [n, groups[n] ?? []]));
     for (const f of fields) {
       if (f === 'props') out.props = names ? Object.fromEntries(Object.entries(t.props).filter(([k]) => names.has(k))) : t.props;
       else if (f === 'description') out.description = descText(pf, node);
-      else if (f === 'links') out.links = groups;
       else if (f === 'text') out.text = taskText(pf, node);
       else if (f === 'diagnostics') {
         const end = taskEnd(pf, node);
         out.diagnostics = ctx.db.diagnostics.filter(d => d.file === pf.file && d.line >= node.line && d.line < end)
           .map(d => `${d.line - node.line + 1}: ${d.severity}: ${d.message}`);
-      } else if (!FIELDS.has(f)) out[f] = groups[f] ?? [];
+      }
     }
     return out;
   });

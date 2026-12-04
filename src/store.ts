@@ -25,6 +25,9 @@ async function readOrNull(path: string): Promise<string | null> {
 /** Existence check before renames and new folders, which must never replace anything that appeared on disk. */
 const exists = (path: string) => access(path).then(() => true, e => { if (code(e) === 'ENOENT') return false; throw e; });
 
+/** Temp file names unique per write: other processes (VSCode, MCP servers) and other stores in this one may write the same file at once. */
+let tmpSeq = 0;
+
 /**
  * Task files and folders below `root`, as `/`-separated relative paths. Hidden entries are never entered (`.git` can be
  * huge and the folder reloads on every change); symlinks are not followed (no loops, nothing outside the folder).
@@ -121,8 +124,9 @@ export class Plandown {
         const pf = this.files.get(file), lines = applyEdits(pf?.lines ?? [], list), path = join(this.dir, file);
         if (prune && pf && lines.every(l => !l.trim())) { await unlink(path); continue; }
         if (!pf) await mkdir(dirname(path), { recursive: true });
-        await writeFile(path + '.plandown-tmp', lines.length ? lines.join(pf?.eol ?? '\n') + (pf?.eol ?? '\n') : '');
-        await rename(path + '.plandown-tmp', path);
+        const tmp = `${path}.${process.pid}-${++tmpSeq}.plandown-tmp`;
+        await writeFile(tmp, lines.length ? lines.join(pf?.eol ?? '\n') + (pf?.eol ?? '\n') : '');
+        await rename(tmp, path);
       }
       for (const m of moves) await rename(join(this.dir, m.from), join(this.dir, m.to));
       // A folder replaced by a same-named file is removed only if nothing (e.g. an image) is left in it

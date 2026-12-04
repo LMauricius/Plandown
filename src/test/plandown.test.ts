@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -260,6 +260,14 @@ test('edits: refuse to write over files changed on disk', async () => {
   writeFileSync(join(d, 'bugs.md'), read(d, 'bugs.md') + '\nexternal\n');
   await assert.rejects(m.apply({ op: 'delete', id: '[Bug] Imported recipes lose their photos' }), /changed on disk/);
   assert.ok(read(d, 'bugs.md').endsWith('external\n'));
+});
+
+test('edits: two stores writing one file at once never clash on the temp file', async () => {
+  const d = copy(), [a, b] = await Promise.all([Plandown.open(d), Plandown.open(d)]);
+  const ids = Object.keys(a.db.tasks).filter(id => a.db.tasks[id].home.file === 'bugs.md');
+  await Promise.all([a, b].map((m, i) => m.apply({ op: 'update', id: ids[i], patch: { note: `by ${i}` } })));
+  assert.deepEqual(readdirSync(d).filter(f => f.endsWith('.plandown-tmp')), [], 'no temp file is left behind');
+  assert.match(read(d, 'bugs.md'), /note: by [01]/, 'the later rename wins; the stale check cannot see the other process');
 });
 
 test('body: headings relative to the task heading, fences untouched, no level cap', async () => {

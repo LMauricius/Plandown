@@ -11,3 +11,7 @@ A write refused because a file changed on disk is planned and applied once more.
 ## Moved files repeat their diagnostics
 
 Write results list only new diagnostics, compared by file, severity and message. When a write renames a file (renaming a task merged with its file, moving a node), every diagnostic of that file counts as new.
+
+## Writes from two processes can still race
+
+The stale-edit check and the rename that follows it are not atomic across processes. When the MCP server and a VSCode window write the same file within the same few milliseconds, both checks pass and the later rename wins, so the other write is lost without an error. Temp file names are unique per write, so the writes no longer corrupt each other; only a lock file would close this window.
