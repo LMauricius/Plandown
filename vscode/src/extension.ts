@@ -222,12 +222,18 @@ export async function activate(ctx: vscode.ExtensionContext) {
   };
   const readOnly = () => vscode.workspace.getConfiguration('plandown').get('mcp.readOnly', true);
   const cli = join(dirname(require.resolve('plandown')), 'cli.js'), shim = join(ctx.globalStorageUri.fsPath, 'mcp.mjs');
-  // VSCode agents: one stdio server per root, run by VSCode's own Node (Electron as Node), so no Node install is needed
+  // VSCode agents: one stdio server per root, run by VSCode's own Node (Electron as Node), so no Node install is needed.
+  // VSCode may ask before the first scan ends (it activates the extension for this provider): answer after it, not with none.
+  // `version` changes with the tool list (extension update, read-only toggle), so VSCode drops its cached tools and offers a restart
   const mcpChanged = new vscode.EventEmitter<void>();
   ctx.subscriptions.push(mcpChanged, vscode.lm.registerMcpServerDefinitionProvider('plandown', {
     onDidChangeMcpServerDefinitions: mcpChanged.event,
-    provideMcpServerDefinitions: () => serverNames().map((name, i) =>
-      new vscode.McpStdioServerDefinition(name, process.execPath, [cli, 'mcp', roots[i].uri.fsPath, ...readOnly() ? ['--read-only'] : []], { ELECTRON_RUN_AS_NODE: 1 })),
+    provideMcpServerDefinitions: async () => {
+      await loading;
+      const ro = readOnly(), version = `${ctx.extension.packageJSON.version}${ro ? '-ro' : ''}`;
+      return serverNames().map((name, i) => new vscode.McpStdioServerDefinition(name, process.execPath,
+        [cli, 'mcp', roots[i].uri.fsPath, ...ro ? ['--read-only'] : []], { ELECTRON_RUN_AS_NODE: 1 }, version));
+    },
   }));
   // Other clients (Claude Code): the launcher and the current cli.js path in global storage; failures only affect copied registrations
   mkdir(ctx.globalStorageUri.fsPath, { recursive: true }).then(() => Promise.all([writeFile(shim, SHIM), writeFile(join(ctx.globalStorageUri.fsPath, 'cli-path'), cli)]))
