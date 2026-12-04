@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDb, findNode, Plandown, parseFormat, parseMarkdown, resolveLink } from '../index.js';
-import { caretSnap, caretStep, clip, cut, enterText, fromHtml, groupTexts, inlineEdit, lineEdit, markMask, listEdit, rewrap, tableEdit, tokenize, toHtml, type HNode } from '../gui/mdedit.js';
+import { caretSnap, caretStep, clip, cut, enterText, fromHtml, groupTexts, inlineEdit, lineEdit, markMask, listEdit, pasteText, rewrap, tableEdit, tokenize, toHtml, type HNode } from '../gui/mdedit.js';
 
 const DEMO = fileURLToPath(new URL('../../examples/demo/', import.meta.url));
 const copy = () => { const d = mkdtempSync(join(tmpdir(), 'plandown-')); cpSync(DEMO, d, { recursive: true }); return d; };
@@ -551,6 +551,18 @@ test('editor tokenizer: blocks, nested inline marks, fences and unclosed delimit
   assert.deepEqual(tokenize(r)[0].inl.map(i => [i.kind, i.url, i.open - i.start, r.slice(i.start, i.end)]), [['link', '#a-b', 0, '#a-b'], ['link', '#c', 0, '#c'], ['link', '#e', 0, '#e'], ['link', '#F_1', 0, '#F_1']]);
 });
 
+test('editor paste: fences it starts or ends with get their own lines', () => {
+  // `|` marks the caret
+  const paste = (src: string, t: string) => { const at = src.indexOf('|'), s = src.replace('|', ''); return s.slice(0, at) + pasteText(s, at, at, t) + s.slice(at); };
+  const code = '```ts\nx\n```';
+  assert.equal(paste('a|b', code), 'a\n```ts\nx\n```\nb');
+  assert.deepEqual(tokenize(paste('a|b', code)).map(l => l.block), ['p', 'fence', 'code', 'fence', 'p']);
+  assert.equal(paste('a\n|\nb', code), 'a\n' + code + '\nb');
+  assert.equal(paste('  |  ', code), '  ' + code + '  ');
+  assert.equal(paste('a|', 'b\n' + code), 'ab\n' + code);
+  assert.equal(paste('a|b', 'x\ny'), 'ax\nyb');
+});
+
 test('editor list keys: continue, end, indent, outdent and join items', () => {
   const ed = (src: string, key: 'Enter' | 'Tab' | 'Backspace', shift = false) => {
     // `|` marks the caret, before and after
@@ -679,6 +691,14 @@ test('editor caret: arrows skip markers, line ends stay reachable', () => {
   assert.equal(snap('ab  \nc', 4), 2);
   assert.equal(snap('ab  \nc', 3), 2);
   assert.equal(snap('ab  \nc', 2), 2);
+  // Fences: an opening one stops at its end (its info string is editable), a closing one is crossed with its line
+  // unless it ends the source
+  const fb = 'a\n```\nc\n```';
+  assert.deepEqual(walk(fb + '\nb', 0, 1), [0, 1, 5, 6, 7, 12, 13]);
+  assert.deepEqual(walk(fb + '\nb', 13, -1), [13, 12, 7, 6, 5, 1, 0]);
+  assert.deepEqual(walk(fb, 0, 1), [0, 1, 5, 6, 7, 11]);
+  assert.deepEqual(walk(fb, 11, -1), [11, 7, 6, 5, 1, 0]);
+  assert.equal(snap(fb, 9), 11);
 });
 
 test('editor deletes: partly covered markers stay, covered elements go whole', () => {

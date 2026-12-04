@@ -272,6 +272,18 @@ export function enterText(src: string, at: number, shift: boolean): string {
 }
 
 /**
+ * Pasted `text` replacing `[a, b)`, with a newline added on each side where a fence it starts or ends with would share
+ * its line with other text: an opening fence after text stays plain text, and a closing one before text opens a new,
+ * unclosed block that turns the rest of the source into code.
+ */
+export function pasteText(src: string, a: number, b: number, text: string): string {
+  const ls = text.split('\n'), e = src.indexOf('\n', b);
+  const pre = FENCE.test(ls[0]) && /\S/.test(src.slice(src.lastIndexOf('\n', a - 1) + 1, a)) ? '\n' : '';
+  const post = FENCE.test(ls.at(-1)!) && /\S/.test(src.slice(b, e < 0 ? undefined : e)) ? '\n' : '';
+  return pre + text + post;
+}
+
+/**
  * Edit a table key makes at caret `at` as `[a, b, text, selA, selB]` (`[a, b)` becomes `text`); a move edits nothing.
  * Null when not in a table row, or Shift+Tab in its first cell (focus moves on).
  * - Tab/Shift+Tab select the next/previous cell's content (a blank cell gets the caret after its first space), skipping
@@ -498,10 +510,15 @@ export function clip(src: string, a: number, b: number): [number, number, string
 
 // ---- Caret (pure) ----
 
-/** Per source char: 0 text, 1 inside an opening marker (block, cell, inline), 2 inside a closing one. */
+/**
+ * Per source char: 0 text, 1 inside an opening marker (block, cell, inline), 2 inside a closing one, 3 inside a hard
+ * break's text, 4 in an opening fence line, 5 in a closing one (fences are drawn as one marker, see `paint`).
+ */
 export function markMask(src: string): Uint8Array {
   const m = new Uint8Array(src.length), fill = (s: number, e: number, v: number) => m.fill(v, s, e);
+  let code = false;
   for (const l of tokenize(src)) {
+    if (l.block === 'fence') { fill(l.start, l.end, code ? 5 : 4); code = !code; }
     fill(l.start, l.mark, 1);
     if (l.br) fill(l.end - l.br, l.end, 3);
     l.cells?.forEach(c => { fill(c.start, c.open, 1); fill(c.close, c.end, 2); });
@@ -524,7 +541,8 @@ function brStart(m: Uint8Array, x: number): number {
  * over one visible grapheme. Line ends are stops even when markers hide them from the text (`**b**|`): crossing those
  * markers is a step of its own. A hard break's text is the exception: the line end stops before it (typing after a
  * `\` would undo the break), and the next step crosses it with the newline. Moving right onto a new line also skips
- * its block marker.
+ * its block marker. A closing fence holds nothing to edit: steps cross it with its line, except where it ends the
+ * source (its end is still a caret spot).
  */
 export function caretStep(src: string, m: Uint8Array, x: number, d: 1 | -1): number {
   const seg = new Intl.Segmenter().segment(src);
@@ -541,11 +559,14 @@ export function caretStep(src: string, m: Uint8Array, x: number, d: 1 | -1): num
     const g = seg.containing(y)!;
     y = g.index + g.segment.length;
     if (src[y - 1] === '\n') while (y < src.length && m[y]) y++;
-    return y;
+    return m[y - 1] === 5 && y < src.length ? caretStep(src, m, y, 1) : y;
   }
   while (y > 0 && m[y - 1]) y--;
   if ((y < x && eol(src, x) && !bol(src, y)) || y === 0) return y;
-  return brStart(m, seg.containing(y - 1)!.index);
+  y = brStart(m, seg.containing(y - 1)!.index);
+  // Onto a closing fence: on to the end of the line above it
+  if (m[y - 1] === 5) { while (m[y - 1] === 5) y--; y--; }
+  return y;
 }
 
 /**
@@ -1028,6 +1049,7 @@ function figure(open: boolean): Fig {
  * breaks go into one `div.grp` taking the first line's block look, where they flow inline, the newline shown as a
  * space after the previous line. A hard break's text (`\` or spaces) is a closing marker followed by `↵` (CSS content,
  * so the line's text stays pure source), shown only while the caret is at its line's text end or in the next line.
+ * A fence line's whole text is one marker, shown while the selection touches its code block.
  * A closed ```mermaid
  * block also gets a figure in its opening line; its source rows start hidden, except for blocks a `fresh` repaint
  * (an edit) creates, whose author is still typing them.
@@ -1037,6 +1059,7 @@ function figure(open: boolean): Fig {
 function paint(p: Part, fresh = false) {
   const src = p.src, ls = tokenize(src);
   let k = 0, fig: Fig | undefined, close = -1;   // the diagram block being painted and its closing line
+  let shut = -1, blk: [number, number] = [0, 0]; // closing line of the code block being painted, and its source range
   const look = (e: HTMLElement, l: Line) => {
     if (l.depth) e.style.setProperty('--d', String(l.depth));
     if (l.check) e.dataset.cb = l.check;
@@ -1053,10 +1076,21 @@ function paint(p: Part, fresh = false) {
       if (c.end > c.close) cell.append(marker(src.slice(c.close, c.end), 'c'));
       return cell;
     }));
-    else if (l.block === 'code' || l.block === 'fence') div.append(src.slice(l.start, l.end));
+    else if (l.block === 'code') div.append(src.slice(l.start, l.end));
+    else if (l.block === 'fence') {
+      // The whole fence is a marker, shown while the selection touches the block; `br` gives the line a caret spot
+      if (i !== shut) {
+        let j = i + 1;
+        while (ls[j]?.block === 'code') j++;
+        shut = j;
+        blk = [l.start, (ls[j] ?? ls[j - 1]).end];
+      }
+      div.append(ranged(marker(src.slice(l.start, l.end), 'o'), ...blk), document.createElement('br'));
+    }
     else paintInline(div, src, l.mark, l.end - (l.br ?? 0), l.inl);
     if (l.br) div.append(ranged(el('span', 'mk c br', src.slice(l.end - l.br, l.end)), l.end - l.br, ls[i + 1]?.end ?? l.end));
-    if (l.start === l.end) div.append(document.createElement('br'));
+    // A line without text besides its markers (blank, `- `, `# `) needs a caret spot, as native moves skip markers
+    if (l.mark === l.end && !l.cells) div.append(document.createElement('br'));
 
     // Mermaid: an opening fence whose block closes gets the figure, its text and the following rows the Source toggle
     if (fig && i <= close) { div.hidden = !fig.open; fig.rows.push(div); }
@@ -1406,7 +1440,8 @@ function listen(st: State, p: Part) {
       if (!part.contains(r.startContainer) || !part.contains(r.endContainer)) return;
       [a, b] = [offsetOf(part, r.startContainer, r.startOffset), offsetOf(part, r.endContainer, r.endOffset)];
     } else if (a === b) {
-      const src = p.src, m = markMask(src), d = e.inputType.endsWith('Forward') ? 1 : -1, x = a;
+      // Fences delete as plain text: as markers, a step would take a whole fence line (and its block's syntax) at once
+      const src = p.src, m = markMask(src).map(v => v > 3 ? 0 : v), d = e.inputType.endsWith('Forward') ? 1 : -1, x = a;
       for (let y = x, z = caretStep(src, m, x, d); z !== y; y = z, z = caretStep(src, m, z, d)) {
         [a, b] = z < x ? [z, x] : [x, z];
         if (cut(src, a, b)[0] !== src) break;
@@ -1435,12 +1470,14 @@ function listen(st: State, p: Part) {
     e.preventDefault();
     if (e.shiftKey) s.extend(...pointOf(part, y)); else setSel(part, y);
   };
-  // A caret at a marker's edge has the same offset as the text next to it but shows inside the bubble: moved out too
+  // A caret at a marker's edge has the same offset as the text next to it but shows inside the bubble: moved out too.
+  // One between elements (next to a line's `br`) shows at the line start: moved to its text point, which after
+  // trailing markers (a fence ending the source) is the end of their bubble.
   const fix = () => {
-    const s = getSel(part);
+    const s = getSel(part), f = getSelection()!.focusNode!;
     if (!s || s[0] !== s[1]) return;
     const y = caretSnap(p.src, markMask(p.src), s[0]);
-    if (y !== s[0] || elOf(getSelection()!.focusNode!).closest('.mk')) setSel(part, y);
+    if (y !== s[0] || elOf(f).closest('.mk') || !(f instanceof Text)) setSel(part, y);
   };
 
   // Table rows: cells are separate blocks to the browser, so its Up goes to the previous cell and Home/End stop at
@@ -1557,7 +1594,8 @@ function listen(st: State, p: Part) {
     if (html && !html.includes(toHtml(plain) || '\0')) {
       try { t = fromHtml(new DOMParser().parseFromString(html, 'text/html').body)?.replace(/\r\n?/g, '\n') || plain; } catch { /* plain */ }
     }
-    insert(multi ? t : t.replace(/\n/g, ' '));
+    const s = getSel(part);
+    if (s) replace(s[0], s[1], multi ? pasteText(p.src, s[0], s[1], t) : t.replace(/\n/g, ' '));
   });
 
   // Copy and cut put the selection's Markdown (`clip`) as plain text and its rendering as HTML; the browser's own copy

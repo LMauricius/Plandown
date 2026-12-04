@@ -451,6 +451,8 @@ form.sub-add { display: flex; flex-direction: column; align-items: flex-start; g
 .part > .grp > .ln:not(:last-child)::after { content: ' '; }
 .ln.code, .ln.fence, .k-code { font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", monospace; font-size: .92em; background: var(--panel); }
 .ln.fence { color: var(--muted); }
+/* A fence marker is the line's only text: a full bubble at the line start, not shifted out of the line */
+.ln.fence .mk.o { left: 0; transform: none; border-radius: 999px; padding: 0 4px; }
 /* Mermaid: the opening fence line holds the diagram; its text and the block's other rows show via the Source button */
 .ln.mmd-ln { background: none; }
 .ln.mmd-ln > .fsrc:not([hidden]) { display: block; background: var(--panel); }
@@ -501,10 +503,10 @@ form.sub-add { display: flex; flex-direction: column; align-items: flex-start; g
 /* Heading markers would not fit left of the text in the frame's narrow (clipped) padding: they go to the line's right end */
 :is(.h1, .h2, .h3, .h4, .h5, .h6) > .mk.o { right: 0; transform: none; border-radius: var(--corner) 999px 999px var(--corner); padding: 0 4px 0 0; }
 /* Shown markers take clicks (the caret enters them to edit the syntax); hidden ones let clicks through to the text */
-/* A hard break's marker (its spaces and `\`, then `↵`; round on the left, cut straight on the right) is ranged itself: its line's text end and the next line */
+/* A hard break's marker (its spaces and `\`, then `↵`; round on the left, cut straight on the right) is ranged itself: its line's text end and the next line (a fence marker: its block) */
 .mk.br { border-radius: 999px var(--corner) var(--corner) 999px; padding: 0 0 0 4px; }
 .mk.br::after { content: '↵'; }
-.near > .mk:not(.br), .mk.br.near, .ln.ol > .mk.o, .ln.near > .cell > .mk { opacity: 1; pointer-events: auto; }
+.near > .mk:not(.br), .mk.near, .ln.ol > .mk.o, .ln.near > .cell > .mk { opacity: 1; pointer-events: auto; }
 /* Clicks of a multi-click burst pass through the markers its first click revealed */
 .mdedit .part.pt .mk { pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) { .mk { transition: opacity .15s; } }
