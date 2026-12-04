@@ -74,7 +74,7 @@ test('update: merge patch, whole description, in-place edits and renames through
   writeFileSync(join(d, 'e.md'), '# [T] E\nAbout E\n');
   await pd.reload();
   const r = await run(pd, 'update', { id: 'e', old: '# [T] E', new: '# [T] F' });
-  assert.deepEqual(r, { id: 'f', files: ['e.md', 'F.md'], removed: ['e'], diagnostics: [] });
+  assert.deepEqual(r, { id: 'f' }, 'a renamed id is no removal');
   assert.equal(read(d, 'F.md'), '# [T] F\nAbout E\n');
   await pd.apply({ op: 'update', id: '[T] A', old: '# [T] A', new: '# [T] Z' });
   assert.equal(read(d, 'b.md'), '# [T] D\n\n- [T] Z\n');
@@ -109,6 +109,11 @@ test('queries: find, outline, get and check', async () => {
   assert.deepEqual(find(ctx, { under: 'b' }).tasks, [{ id: 'd' }]);
   assert.deepEqual(find(ctx, { path: 'g', type: 'T' }).tasks, [{ id: 'h' }]);
   assert.deepEqual(find(ctx, { limit: 1 }), { tasks: [{ id: 'a' }], total: 6 });
+  assert.deepEqual(find(ctx, { offset: 4, limit: 1 }), { tasks: [{ id: 'needle' }], total: 6 }, 'offset pages');
+  assert.equal(await run(pd, 'find', { offset: 1, limit: 2, fields: ['type', 'title'] }), 'b\tT\tB\nc\tT\tC\nrows 2-3 of 6', 'line rows');
+  assert.equal(await run(pd, 'find', { type: 'N' }), 'needle');
+  assert.equal(await run(pd, 'find', { offset: 9 }), 'no rows past 6');
+  assert.deepEqual(await run(pd, 'find', { type: 'N', fields: ['props'] }), { tasks: [{ id: 'needle', props: { bad: 1 } }], total: 1 }, 'other fields stay JSON');
   assert.throws(() => find(ctx, { under: 'nope' }), /No task nope/);
   assert.throws(() => find(ctx, { under: '[T] A' }), /No task/, 'full forms are not ids');
   assert.throws(() => find(ctx, { path: 'nope' }), /No tree path/);
@@ -145,16 +150,19 @@ test('queries: find, outline, get and check', async () => {
 test('mcp tools: write results report new diagnostics only, stale edits retry, read-only drops writes', async () => {
   const d = folder({ 'a.md': '# [Task] A\n    oops: 1\n\n## [Task] B\n' });
   const pd = await Plandown.open(d);
-  assert.deepEqual(await run(pd, 'update', { id: 'a', props: { effort: 1 } }), { id: 'a', files: ['a.md'], diagnostics: [] }, 'the old warning is not repeated');
+  assert.deepEqual(await run(pd, 'update', { id: 'a', props: { effort: 1 } }), 'OK', 'the old warning is not repeated');
   assert.match(await run(pd, 'link', { from: 'b', type: 'Nope', to: 'a' }).catch(e => e.message), /^\[Task\] has no link type "Nope"; it has Subtask, Parent$/);
   assert.deepEqual(await run(pd, 'update', { id: 'b', old: '# [Task] B', new: '# [Task] B\n    bad: x' }),
-    { id: 'b', files: ['a.md'], diagnostics: ['a.md:6: warning: [Task] does not declare property "bad"'] });
-  assert.deepEqual(await run(pd, 'delete', { id: 'a' }), { id: 'a', files: ['a.md'], removed: ['a', 'b'], diagnostics: [] });
+    { diagnostics: ['a.md:6: warning: [Task] does not declare property "bad"'] });
+  assert.deepEqual(await run(pd, 'update', { ids: ['a', 'nope', 'b'], props: { effort: 2 } }), { nope: { error: 'No task nope' } }, 'ids continue past failures');
+  assert.equal(pd.db.tasks['[Task] B'].props.effort, 2);
+  await assert.rejects(run(pd, 'update', { id: 'a', ids: ['b'] }), /Give "id" or "ids"/);
+  assert.deepEqual(await run(pd, 'delete', { id: 'a' }), { removed: ['a', 'b'] });
 
   // Changed on disk after the load: refused, reloaded and planned again
   await run(pd, 'create', { type: 'Task', title: 'X' });
   writeFileSync(join(d, 'a.md'), '# [Task] X\nNote\n');
-  assert.deepEqual(await run(pd, 'track', { id: 'x', action: 'log', hours: 2 }), { id: 'x', files: ['a.md'], diagnostics: [] });
+  assert.deepEqual(await run(pd, 'track', { id: 'x', action: 'log', hours: 2 }), 'OK');
   assert.equal(read(d, 'a.md'), '# [Task] X\n    spent: 2\n\nNote\n');
   await assert.rejects(run(pd, 'move', { id: 'x' }), /Give parent/);
   await assert.rejects(run(pd, 'track', { id: 'x', action: 'start', hours: 1 }), /"hours" goes with "log"/);
@@ -162,11 +170,16 @@ test('mcp tools: write results report new diagnostics only, stale edits retry, r
 
   // A taken title is numbered apart, and links are written with the id
   assert.equal((await run(pd, 'create', { type: 'Task', title: 'x', parent: 'x' })).id, 'x-2');
-  assert.deepEqual((await run(pd, 'link', { from: 'x-2', type: 'Subtask', to: 'x' })).id, 'x-2');
+  assert.equal(await run(pd, 'link', { from: 'x-2', type: 'Subtask', to: 'x' }), 'OK');
   assert.ok(read(d, 'a.md').endsWith('## [Task] x\n    id: x-2\n\n- #x [Task] X\n'));
 
+  // Batch: in order, later ops see earlier ones; stops at the first error
+  assert.deepEqual(await run(pd, 'batch', { ops: [{ tool: 'create', type: 'Task', title: 'Y' }, { tool: 'link', from: 'y', type: 'Subtask', to: 'x' }, { tool: 'find' }, { tool: 'delete', id: 'y' }] }),
+    [{ id: 'y' }, 'OK', { error: 'Unknown write tool find' }]);
+  assert.equal(await run(pd, 'batch', { ops: [{ tool: 'track', id: 'y', action: 'log', hours: 1 }] }), 'OK');
+
   assert.deepEqual(tools(pd, { readOnly: true }).map(t => t.name), ['find', 'outline', 'get', 'check', 'format', 'focus', 'open']);
-  assert.equal(tools(pd).length, 15);
+  assert.equal(tools(pd).length, 16);
 });
 
 test('host sockets: the most recently active host answers; leftovers are removed; no host is an error', async () => {

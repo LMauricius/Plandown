@@ -98,19 +98,19 @@ function entry(ctx: Ctx, t: Task, { fields, names }: ReturnType<typeof pick>): R
 // ---- Queries ----
 
 export interface FindArgs {
-  text?: string; type?: string; done?: boolean; where?: Record<string, unknown>; under?: string; path?: string; limit?: number;
+  text?: string; type?: string; done?: boolean; where?: Record<string, unknown>; under?: string; path?: string; offset?: number; limit?: number;
   fields?: string[]; props?: string[]; context?: number;
 }
 
 /**
  * Tasks matching every given filter, in database order (files in name order, occurrences in file order), at most `limit`
- * (default 50, at most 500), with the total; each as `{ id }` plus the requested fields (`entry`, none by default).
+ * (default 50, at most 500) after skipping `offset` matches (paging), with the total; each as `{ id }` plus the requested fields (`entry`, none by default).
  * `text` matches the task text as written in its file (title line, properties, description, link lists) case-insensitively;
  * `context` (default 0, at most 50) adds `match`: that many lines centered on the first matching one (each cut to 200
  * characters). `where` compares property values exactly.
  */
 export function find(ctx: Ctx, a: FindArgs = {}): { tasks: Record<string, unknown>[]; total: number } {
-  const limit = count(a.limit, 50, 500), n = count(a.context, 0, 50), text = typeof a.text === 'string' ? a.text.toLowerCase() : '';
+  const limit = count(a.limit, 50, 500), skip = Number.isInteger(a.offset) && a.offset! > 0 ? a.offset! : 0, n = count(a.context, 0, 50), text = typeof a.text === 'string' ? a.text.toLowerCase() : '';
   const inScope = scope(ctx, a), where = Object.entries(a.where ?? {}), sel = pick(a, [], ctx), tasks = Object.values(ctx.db.tasks);
   // Names are known when the format declares them or a task carries them (unknown types and undeclared properties still load)
   const types = Object.values(ctx.db.format.types);
@@ -129,7 +129,7 @@ export function find(ctx: Ctx, a: FindArgs = {}): { tasks: Record<string, unknow
       const from = Math.max(0, Math.min(i - (n - 1 >> 1), lines.length - n));
       if (n) match = lines.slice(from, from + n).map(l => l.slice(0, 200)).join('\n');
     }
-    if (++total <= limit) out.push({ id: t.anchor, ...match !== undefined && { match }, ...entry(ctx, t, sel) });
+    if (++total > skip && out.length < limit) out.push({ id: t.anchor, ...match !== undefined && { match }, ...entry(ctx, t, sel) });
   }
   return { tasks: out, total };
 }

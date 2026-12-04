@@ -47,11 +47,13 @@ None. The effective format is the `format` tool, since every client calls tools 
 General rules (stated once in the server's [instructions](#server-instructions)):
 - Tools name tasks by their short ids (`Task.anchor`, see [Task ids](Database.md#task-ids)): `c-crash` for `[Bug] C++ crash`. Ids survive renames when the type has the `id` role (Plandown pins them); otherwise an id follows its title, and every write returns the id afterwards. The full `[Type] Title` form appears only in Markdown (task texts, descriptions, outline rows) and is never accepted as an id. A shared id names no task; using it is an error that points to `check`.
 - A tree path is a node's `/`-separated stem relative to the root (`work/plan` for `work/plan.md` and the folder `work/plan/`); `''` is the root.
-- Plain text results (`outline`, `check`) are text; the others are compact JSON. Errors are tool errors (`isError`) carrying the message from `edit.ts` or the store.
+- Plain text results (`outline`, `check`, `format`, line rows of `find`, `"OK"` of writes) are text; the others are compact JSON. Errors are tool errors (`isError`) carrying the message from `edit.ts` or the store.
 
 ### Read
 
-- **`find({ text?, type?, done?, where?, under?, path?, limit = 50, fields?, props?, context = 0 })`**: tasks in file order, as `{ id, match?, ...fields }` entries plus the total count.
+- **`find({ text?, type?, done?, where?, under?, path?, offset = 0, limit = 50, fields?, props?, context = 0 })`**: tasks in file order, as `{ id, match?, ...fields }` entries plus the total count.
+  - `offset`: matches to skip before the page starts, so a large folder is walked in small pages.
+  - Line rows: when every requested field is `type`, `title` or `file` (none counts) and `context` is 0, the result is text instead: one `id<TAB>value…` line per task in the requested field order, then `rows from-to of total` when the page does not show every match (`No tasks` when nothing matches).
   - `text`: a case-insensitive substring of the task text as written in its file (title line, property block, description, link lists).
   - `context`: with `text`, `match` holds that many lines centered on the first matching one (each cut to 200 characters), so Claude can judge relevance without reading the task. 0 shows no match.
   - `fields`, `props`: as in `get` (none by default); `fields: ["title"]` says what each task is.
@@ -78,7 +80,8 @@ General rules (stated once in the server's [instructions](#server-instructions))
 
 Absent in read-only mode.
 
-- **`update({ id, title?, type?, props?, description?, old?, new?, all? })`**:
+- **`update({ id | ids, title?, type?, props?, description?, old?, new?, all? })`**:
+  - `ids`: up to 200 task ids instead of `id`, each changed the same way by its own write. Failures do not stop the others. The result is `"OK"`, or an object holding, by id, every result that is not (`{ error }` for failures).
   - `title`, `type`: rename or retype (every occurrence, and the merged file and folder name).
   - `props`: a merge patch (RFC 7386, recursive for nested maps): a value sets a key, `null` deletes it, omitted keys stay. An empty string deletes the key too, as `update` already does.
   - `description`: replaces the whole description. The new text goes before the first link list and the other description gaps are emptied, so text that sat between or after lists moves above them. If the new text contains task headings, the part from the first one on goes after the link lists (at the end of `node.own`), so the lists stay with this task.
@@ -90,11 +93,11 @@ Absent in read-only mode.
 - **`delete({ id })`**: removes every occurrence; nested subtask sections go with a removed heading.
 - **`link({ from, type, to })`**, **`unlink({ from, type, to })`**, **`group({ name, near? })`**: thin mappings onto their ops.
 - **`track({ id, action: 'start' | 'stop' | 'lap' | 'log', hours? })`**: the timer ops in one tool; `hours` only with `log`.
+- **`batch({ ops })`**: up to 200 write tool calls, each `{ tool, ...arguments }`, run in order as separate writes, so later ops see what earlier ones did (a created task's id included). It stops at the first error. The result is `"OK"` when every op returned it, else the list of results so far, the last being `{ error }` when one failed.
 
-Each write returns `{ id, files, removed?, diagnostics }`:
-- `id`: the task afterwards (a changed id after an explicit `id` change; a group or moved node gives its tree path).
-- `files`: the files written, created, moved or deleted.
-- `removed`: the task ids that no longer exist (a `delete`, or a description edit that dropped a subtask heading).
+Each write returns only what the caller cannot predict, since bulk edits repeat the result per task: `"OK"` when there is nothing to report, else `{ id?, removed?, diagnostics? }` with the non-empty parts:
+- `id`: the task afterwards, when it differs from the id given (a created task, a rename without the `id` role, an explicit `id` change; a group or moved node gives its tree path).
+- `removed`: the task ids that no longer exist (a `delete`, or a description edit that dropped a subtask heading), apart from the old id of a renamed task.
 - `diagnostics`: only those the write introduced (the multiset of file, severity and message before and after), so old problems do not repeat on every call.
 
 On a stale-edit error the handler retries once. The store throws that error before writing, and every operation, the merge patch and the in-place edit included, is planned again against the reloaded state, so the retry is safe. An `old` that no longer matches after the reload is an error, never a guess.
@@ -151,7 +154,7 @@ All additive; the GUI keeps sending the fields it sends today.
 
 Tool definitions are sent with every request, and results stay in the context, so both are kept small:
 - Shared rules live once in the server's instructions; tool descriptions are one line each and schemas carry no repeated prose.
-- `find` returns ids with an optional matching line, `outline` is plain text, `get` returns only the requested fields and properties, writes return `{ id, files, removed?, diagnostics }`, never the database.
+- `find` returns ids with an optional matching line, `outline` is plain text, `get` returns only the requested fields and properties, writes return `"OK"` or the unpredictable parts of `{ id?, removed?, diagnostics? }`, never the database. `update ids` and `batch` fold many edits into one call.
 - Read-only mode drops all write tools (8 of 14), not just rejects them.
 
 ## Extension controls
