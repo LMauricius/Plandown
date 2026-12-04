@@ -1,5 +1,7 @@
 # MCP server plan
 
+Implemented as planned (2026-12-03), with these details settled during implementation: `get` numbers diagnostics within the task text; `find`, `outline` and `check` cap their limits; `outline` stops counting left-out rows at 10000; `Plandown.write` reports what a write did; the stale-edit retry covers refusals at write time only (see `KnownIssues-MCP.md`).
+
 An MCP server lets Claude (or any MCP client) read and edit the tasks of a Plandown folder, and point the user's attention at tasks in an open VSCode window. The core library owns all MCP logic; each host only plugs in what it alone knows (what the user is looking at, and how to open views). This is the same seam idea as the GUI's `api` object.
 
 ## Constraints
@@ -138,7 +140,7 @@ All additive; the GUI keeps sending the fields it sends today.
   - `focus`: returns what `focus()` reports, plus `at` (when the window was last active).
   - `open { target, pin?, reveal? }`: if the host does not know the target yet (the MCP process wrote it a moment ago and the host's watcher has not reloaded), it reloads once before opening.
 - **Host choice:** for each host tool call, the MCP process lists the endpoints for its root, asks each for `focus` (with a short timeout), and uses the one active most recently. An endpoint that refuses the connection is a leftover of a crashed host and is removed.
-- **Security:** the socket directory is created with mode 0700, and refused if it already exists with another owner or wider permissions (the `os.tmpdir()` fallback is shared). Socket files are mode 0600. Node cannot set an ACL on a Windows named pipe, so other local users may connect there. This risk is accepted for now (a connection can only read what the user is looking at and open tabs) and will be listed in a known-issues file with the implementation.
+- **Security:** the socket directory is created with mode 0700, and refused if it already exists with another owner or wider permissions (the `os.tmpdir()` fallback is shared). Socket files are mode 0600. Node cannot set an ACL on a Windows named pipe, so other local users may connect there. This risk is accepted for now (a connection can only read what the user is looking at and open tabs) and is listed in `KnownIssues-MCP.md`.
 - **Host-side API:** a small library function `hostSocket(root, { focus, open })` returning `close()`, which also unlinks the socket file, so the extension and other hosts share the implementation.
 
 ## Context budget

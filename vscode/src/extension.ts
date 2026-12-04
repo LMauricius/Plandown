@@ -4,13 +4,17 @@
  * The extension host loads CommonJS while the library is ESM, so the library is loaded with a dynamic `import()`.
  */
 import * as vscode from 'vscode';
-import { dirname, join, relative, sep } from 'node:path';
-import type { Op, Plandown } from 'plandown' with { 'resolution-mode': 'import' };
+import { mkdir, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import type { Host, Op, Plandown } from 'plandown' with { 'resolution-mode': 'import' };
 import { basesOf, TaskTree, typeDecorations, type Item } from './tree.js';
-import { Panels, linkOf } from './panels.js';
+import { Panels, linkOf, type Page } from './panels.js';
 
 /** One loaded database: the folder holding a `plandown-format.md`. */
-export interface Root { uri: vscode.Uri; pd: Plandown; diags: vscode.DiagnosticCollection; unwatch(): void; server?: Promise<{ url: string; close(): void }> }
+export interface Root {
+  uri: vscode.Uri; pd: Plandown; diags: vscode.DiagnosticCollection; unwatch(): void; server?: Promise<{ url: string; close(): void }>;
+  host?: Promise<{ close(): void } | undefined>;   // the root's host socket, through which its MCP servers reach this window
+}
 
 /** Applies an operation to a root and refreshes every view of it; throws as `Plandown.apply` does. */
 export type Apply = (root: Root, op: Op) => Promise<string | undefined>;
@@ -71,10 +75,23 @@ const clock = (ms: number) => { const t = Math.floor(ms / 1000); return [t / 360
 
 const isItem = (a: unknown): a is Item => typeof a === 'object' && a !== null && 'kind' in a && 'root' in a;
 
+/** Shell quoting for the copied `claude mcp add` lines: POSIX single quotes, double quotes on Windows. */
+const quote = (s: string) => process.platform === 'win32' ? `"${s}"` : `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Launcher for MCP clients outside VSCode: runs the `cli.js` whose path the extension writes next to it on every
+ * activation, so a registration made once keeps working across extension updates (the install folder changes).
+ */
+const SHIM = `// Plandown MCP launcher, written by the Plandown VSCode extension: runs its current cli.js (path in ./cli-path).
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+await import(pathToFileURL(readFileSync(new URL('./cli-path', import.meta.url), 'utf8').trim()).href);
+`;
+
 // ---- Activation ----
 
 export async function activate(ctx: vscode.ExtensionContext) {
-  const { Plandown, serve, findNode, fileStem, resolveLink } = await import('plandown');
+  const { Plandown, serve, findNode, fileStem, resolveLink, hostSocket, slug, taskAt } = await import('plandown');
   let roots: Root[] = [], loading = Promise.resolve();
 
   // ---- Databases ----
@@ -84,7 +101,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
   const setPaths = () => vscode.commands.executeCommand('setContext', 'plandown.paths',
     roots.flatMap(r => [...r.pd.db.folders, ...r.pd.db.files].map(p => join(r.uri.fsPath, ...p.split('/')))));
   const apply: Apply = async (r, op) => { try { return await r.pd.apply(op); } finally { changed(r); } };
-  const close = (r: Root) => { r.unwatch(); r.diags.dispose(); panels.drop(r); r.server?.then(s => s.close(), () => {}); };
+  const close = (r: Root) => { r.unwatch(); r.diags.dispose(); panels.drop(r); r.server?.then(s => s.close(), () => {}); r.host?.then(h => h?.close()); };
 
   /** Rescans the workspace: opens new roots, closes vanished ones. Rescans run one at a time. */
   // shortcut: a plandown-format.md created later is found only on a rescan trigger; add a file watcher if that matters
@@ -97,6 +114,10 @@ export async function activate(ctx: vscode.ExtensionContext) {
       try {
         const r: Root = { uri, pd: await Plandown.open(uri.fsPath), diags: vscode.languages.createDiagnosticCollection('plandown'), unwatch: () => {} };
         r.unwatch = r.pd.watch(() => changed(r));
+        r.host = hostSocket(uri.fsPath, hostOf(r), () => vscode.window.state.focused ? Date.now() : lastActive).catch(e => {
+          vscode.window.showWarningMessage(`Plandown: agents cannot reach this window for ${uri.fsPath}: ${(e as Error).message}`);
+          return undefined;
+        });
         roots.push(r);
         report(r);
       } catch (e) {
@@ -109,6 +130,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
     tree.refresh();
     showTimers();
     setPaths();
+    mcpChanged.fire();
     await associate(roots.map(r => r.uri)).catch(e => vscode.window.showWarningMessage(`Plandown: cannot associate .md files: ${(e as Error).message}`));
   });
 
@@ -151,8 +173,65 @@ export async function activate(ctx: vscode.ExtensionContext) {
     vscode.window.registerCustomEditorProvider('plandown.task', panels, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewPanelSerializer('plandown.view', panels),
     vscode.workspace.onDidChangeWorkspaceFolders(load),
-    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('plandown.searchDepth')) load(); }),
+    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('plandown.searchDepth')) load(); if (e.affectsConfiguration('plandown.mcp.readOnly')) mcpChanged.fire(); }),
     { dispose: () => { roots.forEach(close); clearInterval(ticker); timers.forEach(t => t.item.dispose()); } });
+
+  // ---- MCP: host sockets and server registration ----
+
+  /** When this window was last focused: MCP servers talk to the window of a root active most recently. */
+  let lastActive = Date.now();
+  ctx.subscriptions.push(vscode.window.onDidChangeWindowState(s => { if (s.focused) lastActive = Date.now(); }));
+
+  /** What a root's MCP servers may ask of this window (requests arrive from a local socket: targets are checked). */
+  function hostOf(r: Root): Host {
+    return {
+      focus() {
+        const t = panels.active(), v = t?.root === r ? t.view : undefined;
+        const selection = view.selection.flatMap(i => i.root !== r ? [] : i.kind === 'task' ? [i.id] : i.kind === 'node' && i.node.task ? [i.node.task] : []);
+        const ed = vscode.window.activeTextEditor, rel = ed ? relative(r.uri.fsPath, ed.document.uri.fsPath) : '..';
+        const file = rel.split(sep).join('/'), line = ed?.selection.active.line ?? 0;
+        return {
+          view: v && (v.kind === 'task' ? { id: v.id } : v.kind === 'node' ? { path: v.path } : { view: v.kind }),
+          selection,
+          editor: ed && rel && !rel.startsWith('..') && !isAbsolute(rel) ? { file, line: line + 1, id: taskAt(r.pd.ctx, file, line) } : undefined,
+        };
+      },
+      // A target the MCP process wrote a moment ago may be unknown until this window's watcher reloads: reload once
+      async open(target, pin, reveal) {
+        const t = target as Record<string, unknown>;
+        const known = () => typeof t?.id === 'string' ? !!r.pd.db.tasks[t.id] : typeof t?.path === 'string' ? !!findNode(r.pd.db.tree, t.path) : t?.view === 'graph' || t?.view === 'time';
+        if (!known()) { await r.pd.reload(); changed(r); }
+        if (!known()) throw new Error(`No such task, tree path or view: ${JSON.stringify(target)}`);
+        if (t.view === 'graph' || t.view === 'time') return panels.openView(r, t.view, true);
+        const page: Page = typeof t.id === 'string' ? { kind: 'task', id: t.id } : { kind: 'node', path: t.path as string };
+        if (page.kind === 'task') panels.openTask(r, page.id, pin, true); else panels.openNode(r, page.path, pin, true);
+        const item = reveal ? tree.find(r, page) : undefined;
+        if (item) await view.reveal(item, { select: true, focus: false });
+      },
+    };
+  }
+
+  /** MCP server names, one per root: `plandown-<folder slug>`, numbered on collision. */
+  const serverNames = () => {
+    const seen = new Map<string, number>();
+    return roots.map(r => {
+      const base = `plandown-${slug(basename(r.uri.fsPath)) || 'root'}`, n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      return n > 1 ? `${base}-${n}` : base;
+    });
+  };
+  const readOnly = () => vscode.workspace.getConfiguration('plandown').get('mcp.readOnly', true);
+  const cli = join(dirname(require.resolve('plandown')), 'cli.js'), shim = join(ctx.globalStorageUri.fsPath, 'mcp.mjs');
+  // VSCode agents: one stdio server per root, run by VSCode's own Node (Electron as Node), so no Node install is needed
+  const mcpChanged = new vscode.EventEmitter<void>();
+  ctx.subscriptions.push(mcpChanged, vscode.lm.registerMcpServerDefinitionProvider('plandown', {
+    onDidChangeMcpServerDefinitions: mcpChanged.event,
+    provideMcpServerDefinitions: () => serverNames().map((name, i) =>
+      new vscode.McpStdioServerDefinition(name, process.execPath, [cli, 'mcp', roots[i].uri.fsPath, ...readOnly() ? ['--read-only'] : []], { ELECTRON_RUN_AS_NODE: 1 })),
+  }));
+  // Other clients (Claude Code): the launcher and the current cli.js path in global storage; failures only affect copied registrations
+  mkdir(ctx.globalStorageUri.fsPath, { recursive: true }).then(() => Promise.all([writeFile(shim, SHIM), writeFile(join(ctx.globalStorageUri.fsPath, 'cli-path'), cli)]))
+    .catch(e => vscode.window.showWarningMessage(`Plandown: cannot write the MCP launcher: ${(e as Error).message}`));
 
   // ---- Commands ----
 
@@ -201,6 +280,13 @@ export async function activate(ctx: vscode.ExtensionContext) {
   reg('plandown.done', (item: Item) => tree.setDone(item, true));
   reg('plandown.undone', (item: Item) => tree.setDone(item, false));
   reg('plandown.refresh', load);
+  // One `claude mcp add` line per root; the extension never writes the user's MCP configuration itself
+  reg('plandown.copyMcpCommands', async () => {
+    if (!roots.length) return vscode.window.showInformationMessage('Plandown: no plandown-format.md found in the workspace.');
+    const names = serverNames();
+    await vscode.env.clipboard.writeText(roots.map((r, i) => `claude mcp add ${names[i]} -- node ${quote(shim)} mcp ${quote(r.uri.fsPath)}${readOnly() ? ' --read-only' : ''}`).join('\n'));
+    vscode.window.showInformationMessage(`Plandown: copied ${roots.length} command${roots.length > 1 ? 's' : ''}; run them in a terminal to register the folders with Claude Code.`);
+  });
   // One GUI server per root, started on first use on a free port (4848 may be taken by the CLI server) and closed with the root
   reg('plandown.openBrowser', async (arg?: unknown) => {
     const r = isItem(arg) ? arg.root : await pickRoot();

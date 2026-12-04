@@ -122,25 +122,61 @@ export function gaps(node: Node): Range[] {
 export const levelOf = (n: Node) => /^#*/.exec(n.prefix)![0].length;
 
 /**
- * Shifts the ATX headings of `text` outside fences by `d` levels. Descriptions are stored at absolute levels but read and
- * written relative to their task heading (`# Notes` under a `##` task is `### Notes` on disk).
+ * Headings the parser sees in `r` (outside fences and property blocks) shifted by `d` levels, as lines. Descriptions are
+ * stored at absolute levels but read relative to their task heading. `pf.heads` is sorted: a binary search keeps a read
+ * proportional to the range (the database reads every occurrence's gaps on load).
+ */
+function shifted(pf: ParsedFile, r: Range, d: number): string[] {
+  const lines = pf.lines.slice(r.start, r.end), hs = pf.heads;
+  let lo = 0, hi = hs.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (hs[m].line < r.start) lo = m + 1; else hi = m; }
+  if (d) for (let i = lo; i < hs.length && hs[i].line < r.end; i++) lines[hs[i].line - r.start] = '#'.repeat(hs[i].level + d) + lines[hs[i].line - r.start].slice(hs[i].level);
+  return lines;
+}
+
+/**
+ * Shifts the headings of `text` by `d` levels, the way the parser sees them (fenced code and YAML comments in property
+ * blocks stay). Writes use it: `# Notes` under a `##` task is `### Notes` on disk. Line endings become `\n`.
  */
 export function shiftHeads(text: string, d: number): string {
   if (!d) return text;
-  let fence: string | null = null;
-  return text.split('\n').map(l => {
-    if (fence) { if (closesFence(l, fence)) fence = null; return l; }
-    if ((fence = fenceRun(l))) return l;
-    const h = /^#+(?=[ \t])/.exec(l)?.[0].length;
-    return h ? '#'.repeat(h + d) + l.slice(h) : l;
-  }).join('\n');
+  const pf = parseMarkdown('', text);
+  return shifted(pf, { start: 0, end: pf.lines.length }, d).join('\n');
 }
 
-/** Description texts of an occurrence, one per gap, headings relative to the occurrence's own. */
-export const bodyTexts = (pf: ParsedFile, node: Node) => gaps(node).map(r => shiftHeads(rangeText(pf, r), -levelOf(node)));
+/** Text of a range, headings shifted by `d`, trimmed of surrounding blank lines. */
+export const rangeText = (pf: ParsedFile, r: Range, d = 0) => shifted(pf, r, d).join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 
-/** Text of a body range, trimmed of surrounding blank lines. */
-export const rangeText = (pf: ParsedFile, r: Range) => pf.lines.slice(r.start, r.end).join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd();
+/** Description texts of an occurrence, one per gap, headings relative to the occurrence's own (the GUI's view). */
+export const bodyTexts = (pf: ParsedFile, node: Node) => gaps(node).map(r => rangeText(pf, r, -levelOf(node)));
+
+// ---- Task text view (MCP): the title reads as level 1, every other heading shifts along ----
+
+/** End of a heading occurrence's task text: the end of `own` (subtask sections belong to their tasks), trailing blank lines dropped. */
+export function taskEnd(pf: ParsedFile, node: Node): number {
+  let e = node.own.end;
+  while (e > node.line + 1 && !pf.lines[e - 1].trim()) e--;
+  return e;
+}
+
+/** Task text of a heading occurrence: title line, property block, description and link lists, as one string. */
+export const taskText = (pf: ParsedFile, node: Node) => shifted(pf, { start: node.line, end: taskEnd(pf, node) }, 1 - levelOf(node)).join('\n');
+
+/** Description in the task text view: the non-empty gap texts, joined by a blank line. */
+export const descText = (pf: ParsedFile, node: Node) => gaps(node).map(r => rangeText(pf, r, 1 - levelOf(node))).filter(Boolean).join('\n\n');
+
+/**
+ * Disk lines of a task text written for a title heading of `level`, with the title's type and title (a changed title
+ * line renames the task). Trailing blank lines are dropped. The text must start with a level-1 task heading and hold no
+ * other level-1 heading: one would end the task's section.
+ */
+export function parseTaskText(text: string, level: number): { type: string; title: string; lines: string[] } {
+  const pf = parseMarkdown('', text.replace(/\r\n?/g, '\n').replace(/(\n[ \t]*)+$/, ''));
+  const n = pf.nodes[0];
+  if (n?.kind !== 'heading' || n.line !== 0 || levelOf(n) !== 1) throw new Error('The task text must start with its title as a level-1 task heading ("# [Type] Title")');
+  if (pf.heads.some(h => h.line && h.level === 1)) throw new Error('Only the title may be a level-1 heading; one more would end the task');
+  return { type: n.type, title: n.title, lines: shifted(pf, { start: 0, end: pf.lines.length }, level - 1) };
+}
 
 export function parseMarkdown(file: string, text: string): ParsedFile {
   const lines = text.split(/\r?\n/);

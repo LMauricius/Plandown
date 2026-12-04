@@ -47,6 +47,14 @@ export interface Occ { pf: ParsedFile; node: Node }
 
 export const taskId = (type: string, title: string) => `[${type}] ${title}`;
 
+/** A task and all its Subtask descendants (moves refuse a target among them; queries list a task's descendants). */
+export function subtree(db: Db, id: string): Set<string> {
+  const kids = new Map<string, string[]>(), seen = new Set([id]);
+  for (const e of db.edges) if (e.type === SUBTASK) kids.set(e.from, [...kids.get(e.from) ?? [], e.to]);
+  for (const stack = [id]; stack.length;) for (const k of kids.get(stack.pop()!) ?? []) if (!seen.has(k)) { seen.add(k); stack.push(k); }
+  return seen;
+}
+
 /**
  * GitHub-style heading anchor (`[Task] Fix login` → `task-fix-login`), so a task's URL matches its section link.
  * Collisions get `-1`, `-2`, … in load order, as GitHub does for repeated headings.

@@ -142,11 +142,11 @@ export class Panels implements vscode.CustomReadonlyEditorProvider, vscode.Webvi
     vscode.commands.executeCommand('vscode.openWith', to.uri, to.type, { preview: !pin, preserveFocus: keep, viewColumn: vscode.ViewColumn.Active });
   }
 
-  /** Reveals or opens the root's graph or time tab. */
-  openView(root: Root, kind: 'graph' | 'time'): void {
+  /** Reveals or opens the root's graph or time tab; `keep` keeps the focus where it is. */
+  openView(root: Root, kind: 'graph' | 'time', keep = false): void {
     const hit = this.tabs.get(keyOf(root, { kind }));
-    if (hit) return hit.panel.reveal();
-    const panel = vscode.window.createWebviewPanel('plandown.view', TITLES[kind], vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [this.gui] });
+    if (hit) return hit.panel.reveal(undefined, keep);
+    const panel = vscode.window.createWebviewPanel('plandown.view', TITLES[kind], { viewColumn: vscode.ViewColumn.Active, preserveFocus: keep }, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [this.gui] });
     this.bind(panel, root, { kind });
   }
 

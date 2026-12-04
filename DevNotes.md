@@ -47,6 +47,16 @@ flowchart LR
 - Tree checkboxes: `manageCheckboxStateManually`, else VSCode ticks children.
 - Running timers lost their header spot in tabs (status bar not wanted).
 
+## MCP server (implemented 2026-12-03, plan in MCP.md)
+
+- SDK kept as optionalDependency (user choice over a hand-written JSON-RPC loop); `mcp.ts` imports it dynamically, `tools()` testable without it. VSCode engine bumped to ^1.101 for `lm.registerMcpServerDefinitionProvider` (user choice); definitions run `process.execPath` with `ELECTRON_RUN_AS_NODE`.
+- `npm install` in `vscode/` must use `--install-links`: a plain install turns `node_modules/plandown` into a symlink to `..`, and the build script's `rmSync('node_modules/plandown/dist')` would then delete the root `dist`. npm also reformats the compact package.json files; restore the formatting by hand.
+- `Plandown.write(op)` returns `{ id, files, before, after }` (taken inside the queue); `apply` wraps it. `StaleError` marks refusals safe to replan; the MCP handler retries once.
+- `shiftHeads` is now parser-based (writes); reads shift from `pf.heads` with a binary search (`shifted`), so loading stays O(range) per gap.
+- `get` diagnostics are numbered within the task text (1 = title line), so they point into `text`. `outline` stops counting left-out rows at 10000 (shared subtasks make deep outlines exponential). Limits are capped (find 500, outline 2000 rows / depth 10, check 1000).
+- Body edits under a kept property block get a blank line (`update`, only when no props edit is planned; the GUI always sends props, so its output is unchanged).
+- Skills only gained a pointer to the MCP tools/resource; they are still needed for direct file edits.
+
 ## Roadmap
 
 - VSCode: watch for `plandown-format.md` created after activation (now only on rescan triggers); the `file:..` dependency is installed as a copy (`--install-links`, so packaging can include it); `npm run build` refreshes its `dist` from the root build.

@@ -23,5 +23,8 @@
     "@types/node": "^22.0.0",
     "mermaid": "^12.3.0",
     "typescript": "^5.9.3"
+  },
+  "optionalDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
   }
 }

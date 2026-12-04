@@ -4,11 +4,11 @@
  */
 import { access, mkdir, readdir, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { watch } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseMarkdown, type ParsedFile } from './markdown.js';
 import { FORMAT_FILE, parseFormat } from './format.js';
 import { buildDb, type Db, type Occ } from './db.js';
-import { applyEdits, plan, type Edit, type Op } from './edit.js';
+import { applyEdits, plan, type Ctx, type Edit, type Op } from './edit.js';
 
 /** Format of folders without their own `plandown-format.md`, and the role fallback of those with one; shipped next to this module. */
 const BUILTIN_FORMAT = new URL('./plandown-format.md', import.meta.url);
@@ -42,6 +42,12 @@ async function list(root: string, rel = '', out = { files: [] as string[], folde
   }
   return out;
 }
+
+/** Files on disk differ from the parse an operation was planned on; the store reloaded, so planning again is safe. */
+export class StaleError extends Error {}
+
+/** What a write did: the id to focus, every file or folder it wrote, created, moved or deleted, and the database before and after. */
+export interface Written { id?: string; files: string[]; before: Db; after: Db }
 
 export class Plandown {
   db!: Db;
@@ -82,9 +88,16 @@ export class Plandown {
     this.occ = occ;
   }
 
+  /** Database, occurrences and parsed files as of the last load, for pure readers (`query.ts`) and planners (`edit.ts`). */
+  get ctx(): Ctx { return { db: this.db, occ: this.occ, files: this.files }; }
+
   /** Applies an operation; returns the id of the task to focus. Throws (without writing) on invalid input or files changed on disk. */
-  apply(op: Op): Promise<string | undefined> {
+  apply(op: Op): Promise<string | undefined> { return this.write(op).then(w => w.id); }
+
+  /** Applies an operation as `apply`, reporting what it did (taken inside the queue, so no other load interleaves). */
+  write(op: Op): Promise<Written> {
     return this.run(async () => {
+      const before = this.db;
       const { edits, id, mkdir: dir, rmdir: gone, moves = [], prune } = plan({ db: this.db, occ: this.occ, files: this.files }, op);
       const byFile = new Map<string, Edit[]>();
       for (const e of edits) byFile.set(e.file, [...byFile.get(e.file) ?? [], e]);
@@ -93,19 +106,21 @@ export class Plandown {
       for (const file of byFile.keys())
         if (await readOrNull(join(this.dir, file)) !== (this.files.get(file)?.text ?? null)) {
           await this.load();
-          throw new Error(`${file} changed on disk; reloaded, please retry`);
+          throw new StaleError(`${file} changed on disk; reloaded, please retry`);
         }
       for (const p of [...moves.map(m => m.to), ...dir ? [dir] : []])
         if (await exists(join(this.dir, p))) {
           await this.load();
-          throw new Error(`${p} already exists on disk; reloaded`);
+          throw new StaleError(`${p} already exists on disk; reloaded`);
         }
       if (dir) await mkdir(join(this.dir, dir));
 
-      // Atomic per file: write a temp file, then rename over the original; with `prune`, a file left blank is deleted instead
+      // Atomic per file: write a temp file, then rename over the original; with `prune`, a file left blank is deleted instead.
+      // A new file's missing folders are created (paths are checked by `edit.ts` to stay inside the root)
       for (const [file, list] of byFile) {
         const pf = this.files.get(file), lines = applyEdits(pf?.lines ?? [], list), path = join(this.dir, file);
         if (prune && pf && lines.every(l => !l.trim())) { await unlink(path); continue; }
+        if (!pf) await mkdir(dirname(path), { recursive: true });
         await writeFile(path + '.plandown-tmp', lines.length ? lines.join(pf?.eol ?? '\n') + (pf?.eol ?? '\n') : '');
         await rename(path + '.plandown-tmp', path);
       }
@@ -113,7 +128,8 @@ export class Plandown {
       // A folder replaced by a same-named file is removed only if nothing (e.g. an image) is left in it
       if (gone) await rmdir(join(this.dir, gone)).catch(e => { if (code(e) !== 'ENOTEMPTY' && code(e) !== 'ENOENT') throw e; });
       await this.load();
-      return id;
+      const files = [...new Set([...byFile.keys(), ...moves.flatMap(m => [m.from, m.to]), ...dir ? [dir] : [], ...gone ? [gone] : []])];
+      return { id, files, before, after: this.db };
     });
   }
 

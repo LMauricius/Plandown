@@ -13,6 +13,7 @@ npm install
 npm run build
 node dist/cli.js serve examples/demo   # GUI at http://127.0.0.1:4848/
 node dist/cli.js check examples/demo   # print diagnostics
+node dist/cli.js mcp examples/demo     # MCP server over stdio, for AI agents
 npm test
 ```
 
@@ -34,3 +35,13 @@ const stop = plandown.watch(() => console.log('folder changed'));
 ```
 
 `plandown.db` is plain JSON: the format, all tasks, all links, time totals and diagnostics. Operations are `update`, `create`, `group`, `move` (moves a task's text under another task or into a file, or a file or folder into another folder), `delete`, `link`, `unlink`, `start`, `stop`, `lap` (adds the elapsed time to `spent` and restarts the timer) and `log` (adds `hours` to `spent`); each one validates its input, rewrites only the affected lines, and refuses to write if a file changed on disk since it was read.
+
+## Agents (MCP)
+
+`plandown mcp <folder> [--read-only]` serves one folder to AI agents over the Model Context Protocol (stdio). Agents find, outline and read tasks, edit them with small in-place text edits and property patches, and link, move, create or delete them. They can also see what the user is looking at in VSCode and open tabs there. The server needs the optional dependency `@modelcontextprotocol/sdk`. To register a folder with Claude Code:
+
+```sh
+claude mcp add plandown-demo -- node /path/to/plandown/dist/cli.js mcp /path/to/folder
+```
+
+With `--read-only`, the server offers no editing tools.

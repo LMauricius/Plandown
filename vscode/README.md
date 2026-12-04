@@ -75,8 +75,15 @@ Every running timer of every database appears in the status bar with its task ti
 | Plandown: Filter Tasks / Clear Filter | Filters the task tree |
 | Plandown: Open in Browser | Opens the database in the standalone GUI, in the default browser |
 | Plandown: Rescan Workspace | Searches the workspace for databases again |
+| Plandown: Copy Claude Code MCP Commands | Copies one `claude mcp add` line per database (see below) |
 
 **Show Graph**, **Show Timeline** and **New Task** also appear as buttons to the right of the tabs whenever a Plandown tab is focused. When a command needs a database, it uses the selected tree row, then the focused Plandown tab, and asks only when there are several candidates.
+
+## Agents (MCP)
+
+Every database is offered to AI agents as an MCP server named `plandown-<folder>`. VSCode's own agents find the servers automatically. For Claude Code, run **Plandown: Copy Claude Code MCP Commands** and paste the copied `claude mcp add` lines into a terminal; they keep working across extension updates.
+
+The servers are read-only unless **`plandown.mcp.readOnly`** is turned off. Agents can always see what you are looking at (the focused Plandown tab, the selected tree rows and the line of the active text editor) and open tabs without taking the keyboard focus. With several VSCode windows on the same database, they talk to the one used most recently.
 
 ## Diagnostics
 

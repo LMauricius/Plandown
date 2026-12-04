@@ -4,14 +4,21 @@
  * Edits only touch the lines an operation concerns; everything else in the files stays byte-identical.
  */
 import { Document, parseDocument, isMap, isScalar } from 'yaml';
-import { BULLET, DOC_END, gaps, indentOf, levelOf, rangeText, sameMarker, shiftHeads, type Node, type ParsedFile } from './markdown.js';
+import { BULLET, DOC_END, gaps, indentOf, levelOf, parseMarkdown, parseTaskText, rangeText, sameMarker, shiftHeads, taskEnd, taskText, type Node, type ParsedFile } from './markdown.js';
 import { FORMAT_FILE, PARENT, SUBTASK } from './format.js';
-import { taskId, type Db, type Occ, type Task } from './db.js';
+import { subtree, taskId, type Db, type Occ, type Task } from './db.js';
 import { baseName, fileStem, findNode, namesTask } from './tree.js';
 
+/**
+ * `update` fields: `props` is the full property set and `body` the description texts per gap (both in the GUI's view);
+ * `patch` is a merge patch onto the properties, `description` replaces the whole description and `old`/`new`/`all` edit
+ * the task text in place (both in the task text view, see `taskText`). `create` writes `props` and `description` with
+ * the heading.
+ */
 export type Op =
-  | { op: 'update'; id: string; type?: string; title?: string; props?: Record<string, unknown>; body?: string[] }
-  | { op: 'create'; type: string; title: string; parent?: string; file?: string; near?: string }
+  | { op: 'update'; id: string; type?: string; title?: string; props?: Record<string, unknown>; body?: string[];
+      patch?: Record<string, unknown>; description?: string; old?: string; new?: string; all?: boolean }
+  | { op: 'create'; type: string; title: string; parent?: string; file?: string; near?: string; props?: Record<string, unknown>; description?: string }
   | { op: 'group'; name: string; near?: string }
   | { op: 'delete'; id: string }
   | { op: 'move'; id?: string; path?: string; parent?: string; near?: string; sibling?: string; after?: boolean; from?: string }
@@ -42,7 +49,7 @@ function need(ctx: Ctx, id: unknown): Task {
 }
 
 /** Occurrence that receives property and description edits. */
-function home(ctx: Ctx, t: Task): Occ {
+export function homeOcc(ctx: Ctx, t: Task): Occ {
   return ctx.occ.get(t.id)!.find(o => o.pf.file === t.home.file && o.node.line === t.home.line)!;
 }
 
@@ -176,16 +183,16 @@ function propsEdit({ pf, node }: Occ, props: Record<string, unknown>): Edit | nu
 
 /**
  * Replaces the changed description gaps (`texts[i]` is the text before the i-th task-list block, headings relative to
- * the task's, as `bodyTexts` reads them); blank lines keep
+ * the task's, as `bodyTexts` reads them; `shift`: the levels added to their headings); blank lines keep
  * text and lists apart. Fewer texts than gaps leave the trailing gaps alone (lists appended since the client read
  * the task); more texts mean lists were removed meanwhile, which cannot be mapped back.
  */
-function bodyEdits({ pf, node }: Occ, texts: unknown): Edit[] {
+function bodyEdits({ pf, node }: Occ, texts: unknown, shift = levelOf(node)): Edit[] {
   if (!Array.isArray(texts) || !texts.every(t => typeof t === 'string')) throw new Error('Body must be a list of strings');
   const gs = gaps(node);
   if (texts.length > gs.length) throw new Error("The task's lists changed meanwhile; revert and edit again");
   return texts.flatMap((text, i) => {
-    const r = gs[i], body = shiftHeads(text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd(), levelOf(node));
+    const r = gs[i], body = shiftHeads(text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd(), shift);
     if (body === rangeText(pf, r)) return [];
     const lines = body ? body.split('\n').map(l => l.trim() ? l : '') : [];
     const prev = i > 0, next = i < node.spans.length || r.end < pf.lines.length;
@@ -195,18 +202,63 @@ function bodyEdits({ pf, node }: Occ, texts: unknown): Edit[] {
   });
 }
 
+/** RFC 7386 merge patch: `null` deletes a key, a map merges recursively, anything else replaces. Built from entries, so a `__proto__` key stays a plain key. */
+function merge(base: unknown, patch: unknown): unknown {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+  const out = new Map(base && typeof base === 'object' && !Array.isArray(base) ? Object.entries(base) : []);
+  for (const [k, v] of Object.entries(patch)) if (v === null) out.delete(k); else out.set(k, merge(out.get(k), v));
+  return Object.fromEntries(out);
+}
+
+/**
+ * Parses a description written in the task text view: its lines, the index of its first task heading (the text from there
+ * on holds subtask sections) and its heading depth below the title. A level-1 heading would end the task: refused.
+ */
+function parseDesc(text: unknown): { lines: string[]; split: number; depth: number } {
+  if (typeof text !== 'string') throw new Error('Description must be a string');
+  const pf = parseMarkdown('', text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd());
+  if (pf.heads.some(h => h.level === 1)) throw new Error('A level-1 heading would end the task; description headings start at level 2');
+  const split = pf.nodes.find(n => n.kind === 'heading')?.line ?? pf.lines.length;
+  return { lines: pf.lines, split, depth: Math.max(0, ...pf.heads.map(h => h.level - 1)) };
+}
+
+/** Property and description lines below a new task heading of `level` (`description` already parsed by `parseDesc`). */
+function newBody(props: unknown, desc: string[], level: number): string[] {
+  if (props !== undefined && (!props || typeof props !== 'object' || Array.isArray(props))) throw new Error('Properties must be an object');
+  const keep = Object.entries(props ?? {}).filter(([, v]) => v !== undefined && v !== null && v !== '');
+  const yaml = keep.length ? new Document(Object.fromEntries(keep)).toString().trimEnd().split('\n').map(l => l ? '    ' + l : l) : [];
+  const body = desc.length ? shiftHeads(desc.join('\n'), level - 1).split('\n').map(l => l.trim() ? l : '') : [];
+  return [...yaml, ...body.length ? ['', ...body] : []];
+}
+
+/** Task text of `o` with `old` replaced by `new` (once, or every match with `all`), parsed back for writing. */
+function replaceText({ pf, node }: Occ, op: Extract<Op, { op: 'update' }>) {
+  const { old, new: neu } = op;
+  if (typeof old !== 'string' || !old || typeof neu !== 'string') throw new Error('"old" must be a non-empty string and "new" a string');
+  const a = old.replace(/\r\n?/g, '\n'), b = neu.replace(/\r\n?/g, '\n'), cur = taskText(pf, node), n = cur.split(a).length - 1;
+  if (n !== 1 && !(n > 1 && op.all)) throw new Error(n ? `"old" matches ${n} times; make it unique or set "all"` : '"old" does not match the task text');
+  return parseTaskText(op.all ? cur.split(a).join(b) : cur.replace(a, () => b), levelOf(node));
+}
+
 // ---- Operations ----
 
 function update(ctx: Ctx, op: Extract<Op, { op: 'update' }>): Plan {
-  const t = need(ctx, op.id), type = op.type ?? t.type, title = (op.title ?? t.title).trim();
+  const t = need(ctx, op.id), o = homeOcc(ctx, t);
+  // In-place edit: the whole task text is rewritten as one range, so it cannot be combined with edits inside that range
+  let text: ReturnType<typeof parseTaskText> | undefined;
+  if (op.old !== undefined || op.new !== undefined) {
+    if ([op.type, op.title, op.props, op.body, op.patch, op.description].some(v => v !== undefined)) throw new Error('"old"/"new" cannot be combined with other fields');
+    text = replaceText(o, op);
+  }
+  const type = text?.type ?? op.type ?? t.type, title = (text?.title ?? op.title ?? t.title).trim();
   checkName(ctx, type, title);
   const id = taskId(type, title), edits: Edit[] = [], moves: { from: string; to: string }[] = [];
 
-  // Rename/retype: every occurrence's title line, in all files
+  // Rename/retype: every occurrence's title line, in all files (the home's is part of a rewritten task text)
   if (id !== t.id) {
     if (ctx.db.tasks[id]) throw new Error(`Task ${id} already exists`);
     for (const { pf, node } of ctx.occ.get(t.id)!)
-      edits.push({ file: pf.file, start: node.line, end: node.line + 1, lines: [`${node.prefix}[${type}] ${title}`] });
+      if (!(text && node === o.node)) edits.push({ file: pf.file, start: node.line, end: node.line + 1, lines: [`${node.prefix}[${type}] ${title}`] });
     // The file (and folder) merged with the task in the tree follows its new name, keeping its suffix (`.md` or `.plandown.md`)
     const n = findNode(ctx.db.tree, fileStem(t.home.file));
     if (n?.task === t.id && !namesTask(n.path, type, title)) {
@@ -215,13 +267,29 @@ function update(ctx: Ctx, op: Extract<Op, { op: 'update' }>): Plan {
       moves.push({ from: n.file!, to: file }, ...n.folder ? [{ from: n.path, to }] : []);
     }
   }
-  // Props before description: with no YAML block both edits start at the same line, and the later edit is applied first
-  const pe = op.props !== undefined ? propsEdit(home(ctx, t), op.props) : null;
+  if (text) return { edits: [...edits, { file: o.pf.file, start: o.node.line, end: taskEnd(o.pf, o.node), lines: text.lines }], id, moves };
+
+  // Props before description: with no YAML block both edits start at the same line, and the later edit is applied first.
+  // A patch merges onto the properties as planned now, so concurrent patches to one task never lose each other
+  const props = op.patch !== undefined ? merge(op.props ?? t.props, op.patch) as Record<string, unknown> : op.props;
+  const pe = props !== undefined ? propsEdit(o, props) : null;
   if (pe) edits.push(pe);
-  if (op.body !== undefined) {
-    const be = bodyEdits(home(ctx, t), op.body);
+  if (op.body !== undefined && op.description !== undefined) throw new Error('"body" and "description" cannot be combined');
+  // A whole description: its text before the first task heading fills the first gap, the subtask sections the last (after
+  // the lists, so they stay with this task), and the gaps between lists empty
+  let body = op.body, shift: number | undefined;
+  if (op.description !== undefined) {
+    const d = parseDesc(op.description), n = o.node.spans.length + 1;
+    const pre = d.lines.slice(0, d.split).join('\n'), post = d.lines.slice(d.split).join('\n');
+    body = n === 1 ? [[pre, post].filter(Boolean).join('\n\n')] : [pre, ...Array(n - 2).fill(''), post];
+    shift = levelOf(o.node) - 1;
+  }
+  if (body !== undefined) {
+    const be = bodyEdits(o, body, shift);
     // A rewritten first description already brings its blank line (or is emptied): drop the props block's separator
     if (pe?.lines.at(-1) === '' && be[0]?.start === pe.end && (!be[0].lines.length || be[0].lines[0] === '')) pe.lines.pop();
+    // One below a kept property block needs a blank line of its own
+    if (!pe && o.node.props && be[0]?.start === o.node.props.end && be[0].lines.length) be[0].lines.unshift('');
     edits.push(...be);
   }
   return { edits, id, moves };
@@ -232,16 +300,19 @@ function create(ctx: Ctx, op: Extract<Op, { op: 'create' }>): Plan {
   checkName(ctx, op.type, title);
   const id = taskId(op.type, title);
   if (ctx.db.tasks[id]) throw new Error(`Task ${id} already exists`);
+  // Heading, properties and description in one insertion; a new task has no lists, so its description goes in whole
+  const d = op.description !== undefined ? parseDesc(op.description) : { lines: [], depth: 0 };
+  const task = (level: number) => [`${'#'.repeat(level)} [${op.type}] ${title}`, ...newBody(op.props, d.lines, level)];
   if (op.parent !== undefined) {
-    const edits: Edit[] = [], slot = subSlot(ctx, home(ctx, need(ctx, op.parent)), 0, op.type, title, edits);
-    return { edits: [...edits, insert(ctx, slot, [`${'#'.repeat(slot.level)} [${op.type}] ${title}`], [])], id };
+    const edits: Edit[] = [], slot = subSlot(ctx, homeOcc(ctx, need(ctx, op.parent)), d.depth, op.type, title, edits);
+    return { edits: [...edits, insert(ctx, slot, task(slot.level), [])], id };
   }
 
   // Top-level task: a new level-1 heading at the end of the file
   const at = op.near !== undefined ? placeTask(ctx, op.near, title) : { file: op.file ?? ctx.db.files[0] ?? 'tasks.md' };
   const file = checkPath(at.file, true), lines = ctx.files.get(file)?.lines ?? [];
-  const n = lines.length, heading = `# [${op.type}] ${title}`;
-  return { edits: [{ file, start: n, end: n, lines: n && lines[n - 1].trim() ? ['', heading] : [heading] }], id, rmdir: at.rmdir };
+  const n = lines.length;
+  return { edits: [{ file, start: n, end: n, lines: n && lines[n - 1].trim() ? ['', ...task(1)] : task(1) }], id, rmdir: at.rmdir };
 }
 
 /** Empty folder near tree node `near`: inside a folder, otherwise next to the node (a task-merged node counts as a task). */
@@ -272,14 +343,6 @@ type Slot = HeadSlot | { file: string; line: number; bullet: string };
 
 /** Deepest heading level in a heading occurrence's block: nesting the block deeper must keep it within level 6. */
 const deepest = ({ pf, node }: Occ) => Math.max(...pf.heads.filter(h => h.line >= node.block.start && h.line < node.block.end).map(h => h.level));
-
-/** A task and all its Subtask descendants: a task moved under one of them would hang below itself. */
-function subtree(ctx: Ctx, id: string): Set<string> {
-  const kids = new Map<string, string[]>(), seen = new Set([id]);
-  for (const e of ctx.db.edges) if (e.type === SUBTASK) kids.set(e.from, [...kids.get(e.from) ?? [], e.to]);
-  for (const stack = [id]; stack.length;) for (const k of kids.get(stack.pop()!) ?? []) if (!seen.has(k)) { seen.add(k); stack.push(k); }
-  return seen;
-}
 
 /** Slot next to occurrence `o` (`after`: below its block), in its form. */
 const beside = ({ pf, node }: Occ, after: boolean): Slot => ({
@@ -385,7 +448,7 @@ function reshape({ pf, node }: Occ, level: number): string[] {
 function moveTask(ctx: Ctx, op: Extract<Op, { op: 'move' }>): Plan {
   const x = need(ctx, op.id);
   if (nodeOf(ctx, x.id)) return moveNode(ctx, op);
-  const o = home(ctx, x), sub = subtree(ctx, x.id), depth = deepest(o) - levelOf(o.node);
+  const o = homeOcc(ctx, x), sub = subtree(ctx.db, x.id), depth = deepest(o) - levelOf(o.node);
   const sib = op.sibling !== undefined ? need(ctx, op.sibling) : undefined, edits: Edit[] = [];
   let slot: Slot, rmdir: string | undefined;
 
@@ -394,8 +457,8 @@ function moveTask(ctx: Ctx, op: Extract<Op, { op: 'move' }>): Plan {
     const p = need(ctx, op.parent);
     if (sub.has(p.id)) throw new Error(`Cannot move ${x.id} under itself`);
     const so = sib && subOcc(ctx, p.id, sib);
-    slot = so ? beside(so, !!op.after) : subSlot(ctx, home(ctx, p), depth, x.type, x.title, edits);
-  } else if (sib) slot = beside(home(ctx, sib), !!op.after);
+    slot = so ? beside(so, !!op.after) : subSlot(ctx, homeOcc(ctx, p), depth, x.type, x.title, edits);
+  } else if (sib) slot = beside(homeOcc(ctx, sib), !!op.after);
   else {
     const at = placeTask(ctx, op.near, x.title);
     slot = eof(ctx, checkPath(at.file, true));
@@ -452,7 +515,7 @@ function moveNode(ctx: Ctx, op: Extract<Op, { op: 'move' }>): Plan {
     const x = ctx.db.tasks[n.task], up = dirOf(n.path).slice(0, -1);
     const old = op.from !== undefined ? need(ctx, op.from).id : up ? findNode(ctx.db.tree, up)?.task ?? undefined : undefined;
     const neu = y?.id ?? (near ? findNode(ctx.db.tree, near)!.task ?? undefined : undefined);
-    if (neu && subtree(ctx, x.id).has(neu)) throw new Error(`Cannot move ${x.id} under itself`);
+    if (neu && subtree(ctx.db, x.id).has(neu)) throw new Error(`Cannot move ${x.id} under itself`);
     if (old !== neu || (neu && op.sibling !== undefined)) {
       const linked = neu !== undefined && neu !== old && ctx.db.edges.some(e => e.type === SUBTASK && e.from === neu && e.to === x.id);
       if (neu && !linked) {
@@ -461,7 +524,7 @@ function moveNode(ctx: Ctx, op: Extract<Op, { op: 'move' }>): Plan {
           const at = op.after ? so.node.block.end : so.node.block.start;
           edits.push({ file: so.pf.file, start: at, end: at, lines: [`${so.node.list!.bullet}[${x.type}] ${x.title}`] });
         }
-        else edits.push(addItem(home(ctx, ctx.db.tasks[neu]), null, x.type, x.title));
+        else edits.push(addItem(homeOcc(ctx, ctx.db.tasks[neu]), null, x.type, x.title));
       }
       if (old) edits.push(...unref(ctx, old, x.id));
     }
@@ -508,7 +571,7 @@ function link(ctx: Ctx, op: Extract<Op, { op: 'link' }>): Plan {
   if (ctx.db.edges.some(e => (e.from === a.id && e.to === b.id && e.type === type) || (e.from === b.id && e.to === a.id && e.reverse === type)))
     throw new Error('These tasks are already linked that way');
   return {
-    edits: [so ? { file: so.pf.file, start: at!, end: at!, lines: [`${so.node.list!.bullet}[${b.type}] ${b.title}`] } : addItem(home(ctx, a), type === SUBTASK ? null : type, b.type, b.title)],
+    edits: [so ? { file: so.pf.file, start: at!, end: at!, lines: [`${so.node.list!.bullet}[${b.type}] ${b.title}`] } : addItem(homeOcc(ctx, a), type === SUBTASK ? null : type, b.type, b.title)],
     id: a.id,
   };
 }

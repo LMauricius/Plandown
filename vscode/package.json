@@ -7,16 +7,18 @@
   "icon": "icon.png",
   "galleryBanner": { "color": "#0f2e2c", "theme": "dark" },
   "repository": { "type": "git", "url": "https://github.com/LMauricius/plandown.git", "directory": "vscode" },
-  "engines": { "vscode": "^1.90.0" },
+  "engines": { "vscode": "^1.101.0" },
   "main": "dist/extension.js",
   "activationEvents": ["workspaceContains:**/plandown-format.md", "onWebviewPanel:plandown.view"],
   "contributes": {
     "configuration": {
       "title": "Plandown",
       "properties": {
-        "plandown.searchDepth": { "type": "integer", "default": 3, "minimum": 0, "description": "How many folders deep below a workspace folder to look for plandown-format.md." }
+        "plandown.searchDepth": { "type": "integer", "default": 3, "minimum": 0, "description": "How many folders deep below a workspace folder to look for plandown-format.md." },
+        "plandown.mcp.readOnly": { "type": "boolean", "default": true, "description": "Register the MCP servers of Plandown folders read-only: agents can read tasks and open tabs, but not edit files." }
       }
     },
+    "mcpServerDefinitionProviders": [{ "id": "plandown", "label": "Plandown" }],
     "languages": [
       { "id": "plandown", "aliases": ["Plandown"], "extensions": [".plandown.md"], "filenames": ["plandown-format.md"], "configuration": "./language-configuration.json",
         "icon": { "light": "./dist/sign.svg", "dark": "./dist/sign.svg" } }
@@ -47,7 +49,8 @@
       { "command": "plandown.openBrowser", "title": "Open in Browser", "category": "Plandown", "icon": "$(globe)" },
       { "command": "plandown.refresh", "title": "Rescan Workspace", "category": "Plandown", "icon": "$(refresh)" },
       { "command": "plandown.done", "title": "Mark Done", "category": "Plandown", "icon": "$(pass-filled)" },
-      { "command": "plandown.undone", "title": "Mark Not Done", "category": "Plandown", "icon": "$(circle-large-outline)" }
+      { "command": "plandown.undone", "title": "Mark Not Done", "category": "Plandown", "icon": "$(circle-large-outline)" },
+      { "command": "plandown.copyMcpCommands", "title": "Copy Claude Code MCP Commands", "category": "Plandown" }
     ],
     "keybindings": [
       { "key": "alt+enter", "command": "plandown.openInPlandown", "when": "explorerViewletFocus && !inputFocus && resourcePath in plandown.paths" },
@@ -94,7 +97,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@types/vscode": "~1.90.0",
+    "@types/vscode": "~1.101.0",
     "typescript": "^5.9.0"
   }
 }

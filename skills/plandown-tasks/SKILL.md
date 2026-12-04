@@ -7,6 +7,8 @@ description: Write and edit tasks in Plandown Markdown files (`[Type] Title` hea
 
 A Plandown folder is a task database: every `.md` file under it (except hidden ones and the root `plandown-format.md`) holds tasks, and all files together form one database. The files are the only source of truth; there is no index to update.
 
+**When a Plandown MCP server for the folder is connected** (tools such as `find`, `get` and `update` of a server named `plandown-…`), prefer its tools over editing files: they keep every occurrence, file name and link list consistent and report new problems. This skill applies when editing the files directly.
+
 **First, read `plandown-format.md`** (see the `plandown-format` skill). Use only the task types, properties and link types it declares, plus the built-in `Subtask` / `Parent` links. Properties under the format's `[*]` heading belong to every type.
 
 ## Tasks and identity
