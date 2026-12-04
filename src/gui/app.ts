@@ -6,7 +6,7 @@ import type { Db, Edge, Task } from '../db.js';
 import type { Op } from '../edit.js';
 import type { PropSchema, Role } from '../format.js';
 import type { TreeNode } from '../tree.js';
-import { resolveLink, type Target } from './links.js';
+import { byAnchor, resolveLink, type Target } from './links.js';
 import { mdEditor } from './mdedit.js';
 import { appear, show, still } from './motion.js';
 
@@ -352,13 +352,13 @@ function select(id: string): boolean {
 
 /**
  * On-disk target of a task (`id`) or tree node (`path`), relative to the database folder: the task's file when it is
- * merged with it (the tree's file node), else the file plus `#<anchor>` (its section); a node's file, else its folder.
+ * merged with it (the tree's file node), else the file plus `#<fragment>` (its section); a node's file, else its folder.
  * Kept equal to the extension's `linkOf`, which makes it relative to the workspace folder instead.
  */
 function diskLink(to: { id: string } | { path: string }): string | undefined {
   if ('path' in to) { const n = findNode(db.tree, to.path); return n && (n.file ?? n.path); }
   const t = db.tasks[to.id];
-  return t && (findNode(db.tree, t.home.file.replace(/(\.plandown)?\.md$/, ''))?.task === t.id ? t.home.file : `${t.home.file}#${t.anchor}`);
+  return t && (findNode(db.tree, t.home.file.replace(/(\.plandown)?\.md$/, ''))?.task === t.id ? t.home.file : `${t.home.file}#${t.fragment}`);
 }
 
 /**
@@ -399,7 +399,7 @@ const nodeLink = (n: TreeNode, props: Record<string, unknown>, ...kids: (Node | 
 const viewUrl = (t: Task) => '/view/' + encodeURIComponent(t.anchor);
 const nodeUrl = (path: string) => '/group/' + path.split('/').map(encodeURIComponent).join('/');
 
-/** Path naming the current view: `/view/<anchor>` (selected task), `/group/<path>` (group or file page), `/graph`, `/time`, or `/`. */
+/** Path naming the current view: `/view/<id>` (selected task), `/group/<path>` (group or file page), `/graph`, `/time`, or `/`. */
 function url(): string {
   if (tab !== 'Tasks') return '/' + tab.toLowerCase();
   if (node !== null) return nodeUrl(node);
@@ -414,7 +414,7 @@ function route(p = location.pathname): { tab: typeof tab; sel?: string | null; n
   if (p === '/time') return { tab: 'Time' };
   let a = '', path: string | null = null;
   try { a = m ? decodeURIComponent(m[1]) : ''; path = g && g[1].split('/').map(decodeURIComponent).join('/'); } catch { /* malformed %-escape: no task */ }
-  return { tab: 'Tasks', sel: a ? Object.values(db.tasks).find(t => t.anchor === a)?.id ?? null : null, node: path };
+  return { tab: 'Tasks', sel: a ? byAnchor(db, a) ?? null : null, node: path };
 }
 
 /** User navigation adds a history entry; state changes from data (renames, deletes, refreshes) only replace it in `render`. */
@@ -874,7 +874,8 @@ function taskForm(t: Task): Form {
       if (anim) show(s.el, on); else s.el.hidden = !on;
     });
   };
-  const desc = mdEditor({ mode: 'block', parts: t.body.map(x => typeof x === 'string' ? x : slots[n++].el), label: 'Description', placeholder: 'Description', onInput: () => { mark('body')(); trail(true); } });
+  const desc = mdEditor({ mode: 'block', parts: t.body.map(x => typeof x === 'string' ? x : slots[n++].el), label: 'Description', placeholder: 'Description', onInput: () => { mark('body')(); trail(true); },
+    onRef: a => { const id = byAnchor(db, a); if (id) select(id); else toast(`No task #${a}`); } });
   trail(false);
   const extra = Object.keys(t.props).filter(k => !(k in schema) && k !== doneKey && k !== roleKey(t, 'timer'));
   const save = h('button', { className: 'good', hidden: true, title: 'Ctrl+S', onclick: () => submit() }, icon('check'), 'Save');

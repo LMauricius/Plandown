@@ -34,16 +34,18 @@ interface Tab { panel: vscode.WebviewPanel; root: Root; view: View; key: string;
 const keyOf = (root: Root, view: View) => `${root.uri.fsPath}\0${view.kind === 'task' ? view.id : view.kind === 'node' ? '/' + view.path : view.kind}`;
 const TITLES = { graph: 'Graph', time: 'Timeline' };
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+/** Task id of a page URI's short `id` (`hasOwn`: a URI may name `constructor`). */
+const tidOf = (root: Root, id: string) => Object.hasOwn(root.pd.db.anchors, id) ? root.pd.db.anchors[id] : undefined;
 
 /**
- * Virtual URI of a page tab: `<root>/.plandown-tasks/<title>?root=…&id=…` for a task, `…/<name>?root=…&node=<path>` for a
+ * Virtual URI of a page tab: `<root>/.plandown-tasks/<title>?root=…&id=<short id>` for a task (it survives renames), `…/<name>?root=…&node=<path>` for a
  * tree node (no such file exists). Custom editor tabs are labeled with the URI's basename (`panel.title` is ignored), so
  * the basename is the title (`/` swapped for a lookalike); the query names the page. It stays in the root's own scheme (`file`, or the remote one) because VSCode's Go Back/Forward
  * history drops closed editors of other schemes, which would forget every replaced preview tab.
  */
 const pageUri = (root: Root, page: Page) => root.uri.with({
   path: `${root.uri.path}/.plandown-tasks/${(page.kind === 'node' ? page.path.slice(page.path.lastIndexOf('/') + 1) : root.pd.db.tasks[page.id]?.title ?? page.id).replace(/\//g, '∕')}`,
-  query: new URLSearchParams(page.kind === 'node' ? { root: root.uri.fsPath, node: page.path } : { root: root.uri.fsPath, id: page.id }).toString(),
+  query: new URLSearchParams(page.kind === 'node' ? { root: root.uri.fsPath, node: page.path } : { root: root.uri.fsPath, id: root.pd.db.tasks[page.id]?.anchor ?? page.id }).toString(),
 });
 
 /**
@@ -58,14 +60,14 @@ function target(root: Root, page: Page): { uri: vscode.Uri; type: string } {
 
 /**
  * Link to a page for other tools: the file path relative to its workspace folder; a task inside a file (not merged with it)
- * adds `#<anchor>`, a folder-only group is its folder. Kept equal to the GUI's `diskLink`.
- * shortcut: `anchor` is unique across the database, so it is the file's own heading anchor unless two tasks of different files share a slug (or a non-task heading does)
+ * adds `#<fragment>`, a folder-only group is its folder. Kept equal to the GUI's `diskLink`.
+ * shortcut: `fragment` is the heading's GitHub slug without the `-1`, `-2` suffixes GitHub gives repeated headings of one file; add them if such links matter
  */
 export function linkOf(root: Root, page: Page): string | undefined {
   const db = root.pd.db, rel = (p: string) => vscode.workspace.asRelativePath(vscode.Uri.joinPath(root.uri, p), false);
   if (page.kind === 'node') { const n = findIn(db.tree, x => x.path === page.path); return n && rel(n.file ?? n.path); }
   const t = db.tasks[page.id];
-  return t && (findIn(db.tree, n => n.task === t.id) ? rel(t.home.file) : `${rel(t.home.file)}#${t.anchor}`);
+  return t && (findIn(db.tree, n => n.task === t.id) ? rel(t.home.file) : `${rel(t.home.file)}#${t.fragment}`);
 }
 
 /** Whether `path` names a node of `tree` (paths from a page are not trusted). */
@@ -121,8 +123,8 @@ export class Panels implements vscode.CustomReadonlyEditorProvider, vscode.Webvi
     if (!uri) { const t = this.active(); return t && (t.view.kind === 'task' || t.view.kind === 'node') ? linkOf(t.root, t.view) : undefined; }
     const q = new URLSearchParams(uri.query), id = q.get('id'), path = q.get('node');
     if (!id && !path) return uri.scheme === 'file' ? vscode.workspace.asRelativePath(uri, false) : undefined;
-    const root = (await this.roots()).find(r => r.uri.fsPath === q.get('root'));
-    return root && linkOf(root, id ? { kind: 'task', id } : { kind: 'node', path: path! });
+    const root = (await this.roots()).find(r => r.uri.fsPath === q.get('root')), tid = root && id ? tidOf(root, id) : undefined;
+    return root && (id ? tid && linkOf(root, { kind: 'task', id: tid }) : linkOf(root, { kind: 'node', path: path! }));
   }
 
   /**
@@ -263,8 +265,8 @@ export class Panels implements vscode.CustomReadonlyEditorProvider, vscode.Webvi
     const roots = await this.roots();
     const q = new URLSearchParams(doc.uri.query);
     if (q.has('id') || q.has('node')) {
-      const root = roots.find(r => r.uri.fsPath === q.get('root')), id = q.get('id'), path = q.get('node');
-      if (root && (id || path)) return this.bind(panel, root, id ? { kind: 'task', id } : { kind: 'node', path: path! }, doc.uri);
+      const root = roots.find(r => r.uri.fsPath === q.get('root')), id = q.get('id'), path = q.get('node'), tid = root && id ? tidOf(root, id) : undefined;
+      if (root && (tid || path)) return this.bind(panel, root, tid ? { kind: 'task', id: tid } : { kind: 'node', path: path! }, doc.uri);
       panel.webview.html = note('This page\'s Plandown database is not loaded.');
       return;
     }

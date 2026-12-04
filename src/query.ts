@@ -1,10 +1,11 @@
 /**
  * Read queries over a loaded folder for agents (`mcp.ts`): `find`, `outline`, `get` and `check`. Pure functions over a
- * `Ctx`, so they are testable without disk. Task texts and descriptions use the task text view of `markdown.ts`.
+ * `Ctx`, so they are testable without disk. Tasks are named by their short ids (`Task.anchor`) in and out; task texts
+ * and descriptions use the task text view of `markdown.ts`.
  */
 import { descText, taskEnd, taskText, type Diagnostic } from './markdown.js';
 import { roleValue, SUBTASK } from './format.js';
-import { subtree, taskId, type Edge, type Task } from './db.js';
+import { subtree, taskOf, type Edge, type Task } from './db.js';
 import { baseName, fileStem, findNode, type TreeNode } from './tree.js';
 import { homeOcc, type Ctx } from './edit.js';
 
@@ -13,19 +14,26 @@ import { homeOcc, type Ctx } from './edit.js';
 /** Positive integer argument capped at `max`; arguments arrive from untrusted clients. */
 const count = (v: unknown, def: number, max: number) => typeof v === 'number' && Number.isInteger(v) && v > 0 ? Math.min(v, max) : def;
 
-/** Looks up a task by id; ids arrive from untrusted clients. */
-function need(ctx: Ctx, id: unknown): Task {
-  const t = typeof id === 'string' ? ctx.db.tasks[id] : undefined;
-  if (!t) throw new Error(`No task ${String(id)}`);
-  return t;
+/** Task of a short id; ids arrive from untrusted clients. A shared id names no task (`check` reports it). */
+export function need(ctx: Ctx, id: unknown): Task {
+  const tid = taskOf(ctx.db.anchors, id);
+  if (tid) return ctx.db.tasks[tid];
+  throw new Error(Object.values(ctx.db.tasks).some(t => t.anchor === id) ? `Id ${String(id)} is shared by several tasks; see check` : `No task ${String(id)}`);
 }
 
-/** `under` as a task id (its Subtask descendants) or a tree path ('' the root: tasks homed at or below it). */
-function scope(ctx: Ctx, under: unknown): (t: Task) => boolean {
-  if (typeof under !== 'string') throw new Error('"under" must be a task id or a tree path');
-  if (ctx.db.tasks[under]) { const sub = subtree(ctx.db, under); return t => t.id !== under && sub.has(t.id); }
-  if (under && !findNode(ctx.db.tree, under)) throw new Error(`No task or tree path "${under}"`);
-  return t => { const s = fileStem(t.home.file); return !under || s === under || s.startsWith(under + '/'); };
+/** Tree node of a tree path ('' the root: undefined); paths arrive from untrusted clients. */
+function nodeAt(ctx: Ctx, path: unknown): TreeNode | undefined {
+  if (typeof path !== 'string') throw new Error('"path" must be a tree path');
+  const n = path ? findNode(ctx.db.tree, path) : undefined;
+  if (path && !n) throw new Error(`No tree path "${path}"`);
+  return n;
+}
+
+/** Filter of `under` (a task id: its Subtask descendants) and `path` (a tree path: tasks homed at or below it). */
+function scope(ctx: Ctx, a: { under?: unknown; path?: unknown }): (t: Task) => boolean {
+  const u = a.under !== undefined ? need(ctx, a.under).id : undefined, sub = u && subtree(ctx.db, u);
+  const p = a.path !== undefined && nodeAt(ctx, a.path) ? a.path as string : undefined;
+  return t => (!sub || (t.id !== u && sub.has(t.id))) && (!p || fileStem(t.home.file) === p || fileStem(t.home.file).startsWith(p + '/'));
 }
 
 /** Whether a task is done: compared through its type's `done` role; types without the role are never done nor undone. */
@@ -37,50 +45,99 @@ const linkName = (e: Edge, id: string) => e.from === id ? e.type : e.reverse ?? 
 /** Diagnostic line in the format of `cli.js check`. */
 export const diagLine = (d: Diagnostic) => `${d.file}:${d.line + 1}: ${d.severity}: ${d.message}`;
 
+/** Fields `get` and `find` know besides link type names. */
+const FIELDS = new Set(['type', 'title', 'props', 'description', 'links', 'text', 'diagnostics']);
+
+/** Field and property selection of `get`/`find`, checked (arguments arrive from untrusted clients). */
+function pick(a: { fields?: unknown; props?: unknown }, def: string[]): { fields: string[]; names?: Set<string> } {
+  if (a.fields !== undefined && !Array.isArray(a.fields)) throw new Error('"fields" must list field names');
+  if (a.props !== undefined && !Array.isArray(a.props)) throw new Error('"props" must list property names');
+  return { fields: a.fields ? a.fields.map(String) : def, names: a.props && new Set(a.props.map(String)) };
+}
+
+/**
+ * Requested fields of a task. `links` groups every link by its name as the task labels it, as short ids; link type names
+ * as fields fill `links` with only those groups (empty when the task has none). `text` is the task text; `diagnostics`
+ * those on its lines, numbered within it (1: the title line).
+ */
+function entry(ctx: Ctx, t: Task, { fields, names }: ReturnType<typeof pick>): Record<string, unknown> {
+  const { pf, node } = homeOcc(ctx, t), out: Record<string, unknown> = {};
+  const groups: Record<string, string[]> = {}, named = fields.filter(f => !FIELDS.has(f));
+  if (fields.includes('links') || named.length)
+    for (const e of ctx.db.edges) if (e.from === t.id || e.to === t.id) (groups[linkName(e, t.id)] ??= []).push(ctx.db.tasks[e.from === t.id ? e.to : e.from].anchor);
+  if (fields.includes('links')) out.links = groups;
+  else if (named.length) out.links = Object.fromEntries(named.map(n => [n, groups[n] ?? []]));
+  for (const f of fields) {
+    if (f === 'type' || f === 'title') out[f] = t[f];
+    else if (f === 'props') out.props = names ? Object.fromEntries(Object.entries(t.props).filter(([k]) => names.has(k))) : t.props;
+    else if (f === 'description') out.description = descText(pf, node);
+    else if (f === 'text') out.text = taskText(pf, node);
+    else if (f === 'diagnostics') {
+      const end = taskEnd(pf, node);
+      out.diagnostics = ctx.db.diagnostics.filter(d => d.file === pf.file && d.line >= node.line && d.line < end)
+        .map(d => `${d.line - node.line + 1}: ${d.severity}: ${d.message}`);
+    }
+  }
+  return out;
+}
+
 // ---- Queries ----
 
-export interface FindArgs { text?: string; type?: string; done?: boolean; where?: Record<string, unknown>; under?: string; limit?: number }
+export interface FindArgs {
+  text?: string; type?: string; done?: boolean; where?: Record<string, unknown>; under?: string; path?: string; limit?: number;
+  fields?: string[]; props?: string[]; context?: number;
+}
 
 /**
  * Tasks matching every given filter, in database order (files in name order, occurrences in file order), at most `limit`
- * (default 50, at most 500), with the total. `text` matches the id or the description case-insensitively; a description-only
- * match carries its first matching line (cut to 120 characters). `where` compares property values exactly.
+ * (default 50, at most 500), with the total; each as `{ id }` plus the requested fields (`entry`, none by default).
+ * `text` matches the task text as written in its file (title line, properties, description, link lists) case-insensitively;
+ * `context` (default 0, at most 50) adds `match`: that many lines centered on the first matching one (each cut to 200
+ * characters). `where` compares property values exactly.
  */
-export function find(ctx: Ctx, a: FindArgs = {}): { tasks: { id: string; match?: string }[]; total: number } {
-  const limit = count(a.limit, 50, 500), text = typeof a.text === 'string' ? a.text.toLowerCase() : '';
-  const inScope = a.under !== undefined ? scope(ctx, a.under) : () => true, where = Object.entries(a.where ?? {});
-  const out: { id: string; match?: string }[] = [];
+export function find(ctx: Ctx, a: FindArgs = {}): { tasks: Record<string, unknown>[]; total: number } {
+  const limit = count(a.limit, 50, 500), n = count(a.context, 0, 50), text = typeof a.text === 'string' ? a.text.toLowerCase() : '';
+  const inScope = scope(ctx, a), where = Object.entries(a.where ?? {}), sel = pick(a, []);
+  const out: Record<string, unknown>[] = [];
   let total = 0;
   for (const t of Object.values(ctx.db.tasks)) {
     if ((a.type !== undefined && t.type !== a.type) || (typeof a.done === 'boolean' && doneOf(ctx, t) !== a.done) || !inScope(t)
       || where.some(([k, v]) => JSON.stringify(t.props[k]) !== JSON.stringify(v))) continue;
     let match: string | undefined;
-    if (text && !t.id.toLowerCase().includes(text)) {
-      const { pf, node } = homeOcc(ctx, t);
-      match = descText(pf, node).split('\n').find(l => l.toLowerCase().includes(text));
-      if (match === undefined) continue;
-      match = match.trim().slice(0, 120);
+    if (text) {
+      const { pf, node } = homeOcc(ctx, t), lines = pf.lines.slice(node.line, taskEnd(pf, node)), i = lines.findIndex(l => l.toLowerCase().includes(text));
+      if (i < 0) continue;
+      const from = Math.max(0, Math.min(i - (n - 1 >> 1), lines.length - n));
+      if (n) match = lines.slice(from, from + n).map(l => l.slice(0, 200)).join('\n');
     }
-    if (++total <= limit) out.push(match === undefined ? { id: t.id } : { id: t.id, match });
+    if (++total <= limit) out.push({ id: t.anchor, ...match !== undefined && { match }, ...entry(ctx, t, sel) });
   }
   return { tasks: out, total };
 }
 
-export interface OutlineArgs { under?: string; depth?: number; limit?: number }
+/** Parts of an outline task row. */
+const ROW = ['id', 'task', 'done', 'time'];
+
+export interface OutlineArgs { under?: string; path?: string; depth?: number; limit?: number; fields?: string[] }
 
 /**
  * Indented outline, one row per line: tree nodes (`- name/` for a folder, `- name.md` for a file; a node merged with its
- * task is that task's row) and task rows (`- [Type] Title`, ` ✓` when done, ` spent/effort` hours when not both zero,
- * ` (+n)` when `depth` hides n children). Task rows expand through Subtask links; a task already on the current path is
- * printed again without children (cycles). Starts at the root, a tree path or a task id; `depth` levels (default 2, at
- * most 10) below it; past `limit` rows (default 200, at most 2000) a last line counts the rows left out.
+ * task is that task's row) and task rows (`- id: [Type] Title`, ` ✓` when done, ` spent/effort` hours when not both zero,
+ * ` (+n)` when `depth` hides n children; `fields` keeps only some of `id`, `task`, `done` and `time`). Task rows expand
+ * through Subtask links; a task already on the current path is printed again without children (cycles). Starts at the
+ * root, a tree path (`path`) or a task (`under`); `depth` levels (default 2, at most 10) below it; past `limit` rows
+ * (default 200, at most 2000) a last line counts the rows left out.
  */
 export function outline(ctx: Ctx, a: OutlineArgs = {}): string {
   const { db } = ctx, depth = count(a.depth, 2, 10), limit = count(a.limit, 200, 2000), rows: string[] = [];
+  if (a.under !== undefined && a.path !== undefined) throw new Error('Give "under" or "path", not both');
+  const f = new Set(pick(a, ROW).fields);
+  if ([...f].some(k => !ROW.includes(k))) throw new Error(`Outline fields are ${ROW.join(', ')}`);
+  const start = a.under !== undefined ? need(ctx, a.under) : undefined, at = a.path !== undefined ? nodeAt(ctx, a.path) : undefined;
   const kids = new Map<string, string[]>();
   for (const e of db.edges) if (e.type === SUBTASK) kids.set(e.from, [...kids.get(e.from) ?? [], e.to]);
   // `stop`: the deepest row level; a start row sits at level 0 with `depth` levels below it, the root has no row
-  let more = 0, stop = a.under ? depth : depth - 1;
+  let more = 0, stop = start || at ? depth : depth - 1;
   const row = (level: number, text: string) => { if (rows.length < limit) rows.push('  '.repeat(level) + '- ' + text); else more++; };
   const hours = (n: number) => +n.toFixed(2);
 
@@ -93,7 +150,8 @@ export function outline(ctx: Ctx, a: OutlineArgs = {}): string {
     const more = hidden ? ` (+${hidden})` : '';
     if ('node' in it && !it.node.task) return (it.node.file ? baseName(it.node.file) : baseName(it.node.path) + '/') + more;
     const t = db.tasks['node' in it ? it.node.task! : it.id], tot = db.totals[t.id];
-    return t.id + (doneOf(ctx, t) ? ' ✓' : '') + (tot.spent || tot.effort ? ` ${hours(tot.spent)}h/${hours(tot.effort)}h` : '') + more;
+    const name = [f.has('id') && t.anchor, f.has('task') && t.id].filter(Boolean).join(': ');
+    return [name, f.has('done') && doneOf(ctx, t) && '✓', f.has('time') && (tot.spent || tot.effort) && `${hours(tot.spent)}h/${hours(tot.effort)}h`].filter(Boolean).join(' ') + more;
   };
   // Depth-first; `path`: task ids above the row, so a cycle prints its repeated task without children
   // Counting stops at 10000 left-out rows: shared subtasks repeat under every parent, so a deep outline can grow exponentially
@@ -104,49 +162,23 @@ export function outline(ctx: Ctx, a: OutlineArgs = {}): string {
     if (level < stop) for (const c of cs) walk(c, level + 1, below);
   };
 
-  if (a.under !== undefined && db.tasks[a.under]) walk({ id: a.under }, 0, []);
-  else if (a.under) {
-    const node = findNode(db.tree, String(a.under));
-    if (!node) throw new Error(`No task or tree path "${String(a.under)}"`);
-    walk({ node }, 0, []);
-  } else for (const node of db.tree) walk({ node }, 0, []);
+  if (start) walk({ id: start.id }, 0, []);
+  else if (at) walk({ node: at }, 0, []);
+  else for (const node of db.tree) walk({ node }, 0, []);
   if (more) rows.push(`… ${more}${more >= 10000 ? '+' : ''} more rows`);
   return rows.join('\n');
 }
 
 export interface GetArgs { ids: string[]; fields?: string[]; props?: string[] }
 
-/** Fields `get` knows besides link type names. */
-const FIELDS = new Set(['props', 'description', 'links', 'text', 'diagnostics']);
-
-/**
- * One entry per id (at most 50) with the requested fields (default `props`, `description`, `links`); an unknown id yields
- * `{ id, error }`. `links` groups every link by its name as the task labels it; link type names as fields fill `links`
- * with only those groups (empty when the task has none). `text` is the task text; `diagnostics` those on its lines, numbered within it (1: the title line).
- */
+/** One entry per id (at most 50), `{ id, ...fields }` (`entry`; default `props`, `description`, `links`); an unknown id yields `{ id, error }`. */
 export function get(ctx: Ctx, a: GetArgs): Record<string, unknown>[] {
   if (!Array.isArray(a?.ids) || !a.ids.length || a.ids.length > 50) throw new Error('"ids" must list 1 to 50 task ids');
-  const fields = Array.isArray(a.fields) ? a.fields.map(String) : ['props', 'description', 'links'];
-  const names = Array.isArray(a.props) ? new Set(a.props.map(String)) : undefined;
+  const sel = pick(a, ['props', 'description', 'links']);
   return a.ids.map(id => {
-    const t = typeof id === 'string' ? ctx.db.tasks[id] : undefined;
-    if (!t) return { id, error: `No task ${String(id)}` };
-    const { pf, node } = homeOcc(ctx, t), out: Record<string, unknown> = { id };
-    const groups: Record<string, string[]> = {}, named = fields.filter(f => !FIELDS.has(f));
-    for (const e of ctx.db.edges) if (e.from === id || e.to === id) (groups[linkName(e, id)] ??= []).push(e.from === id ? e.to : e.from);
-    if (fields.includes('links')) out.links = groups;
-    else if (named.length) out.links = Object.fromEntries(named.map(n => [n, groups[n] ?? []]));
-    for (const f of fields) {
-      if (f === 'props') out.props = names ? Object.fromEntries(Object.entries(t.props).filter(([k]) => names.has(k))) : t.props;
-      else if (f === 'description') out.description = descText(pf, node);
-      else if (f === 'text') out.text = taskText(pf, node);
-      else if (f === 'diagnostics') {
-        const end = taskEnd(pf, node);
-        out.diagnostics = ctx.db.diagnostics.filter(d => d.file === pf.file && d.line >= node.line && d.line < end)
-          .map(d => `${d.line - node.line + 1}: ${d.severity}: ${d.message}`);
-      }
-    }
-    return out;
+    let t: Task;
+    try { t = need(ctx, id); } catch (e) { return { id, error: (e as Error).message }; }
+    return { id, ...entry(ctx, t, sel) };
   });
 }
 
@@ -169,13 +201,10 @@ export function check(ctx: Ctx, a: CheckArgs = {}): string {
   return lines.join('\n') || 'No diagnostics';
 }
 
-/** Innermost task occurrence containing line `line` (0-based) of `file`: what an editor's cursor points at. */
+/** Innermost task occurrence containing line `line` (0-based) of `file`: what an editor's cursor points at (a task id, not a short one). */
 export function taskAt(ctx: Ctx, file: string, line: number): string | undefined {
-  const pf = ctx.files.get(file);
   let best: { line: number; id: string } | undefined;
-  for (const n of pf?.nodes ?? []) {
-    const id = taskId(n.type, n.title);
-    if (ctx.db.tasks[id] && n.line <= line && line < n.block.end && (!best || n.line > best.line)) best = { line: n.line, id };
-  }
+  for (const [id, list] of ctx.occ) for (const { pf, node: n } of list)
+    if (pf.file === file && n.line <= line && line < n.block.end && (!best || n.line > best.line)) best = { line: n.line, id };
   return best?.id;
 }

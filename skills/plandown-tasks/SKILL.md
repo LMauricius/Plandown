@@ -29,6 +29,12 @@ A heading whose text starts with `[<Type>]` is a task; the rest of the line is i
 - A checkbox is decoration only. Completion is the `done` property.
 - Not tasks: `- [x] Buy milk`, `- [docs](https://...)`, anything in fenced code.
 
+### Ids and `#id` references
+
+Every task also has a short id: its `id` property if set (lower-case letters, digits and `_` joined by single hyphens), else its title slugged without the type (`[Bug] C++ crash` → `c-crash`). Two tasks with the same id are an error on both; give one an `id` property.
+
+A reference may name a task by id: `- #c-crash`, or `- #c-crash [Bug] C++ crash` (`- [x] #c-crash` works too). Anything else after the id makes the bullet plain text. A written type or title that differs from the task's is a warning. Prefer `#id [Type] Title` for new references: it survives renames and stays readable.
+
 ## Home occurrence
 
 Each place a task appears (heading or reference bullet) is an *occurrence*. The first heading (in natural file order, then line order) that has properties or a description is its **home**, else its first heading. Properties and description live **only there**. Other occurrences may add links.
@@ -111,7 +117,8 @@ Make surgical edits; leave all unrelated lines byte for byte unchanged.
 
 | Action | How |
 |---|---|
-| Rename / retype | Change the `[Type] Title` line in **every** occurrence across all files. Check that the new identity does not already exist. If the type changes, check its properties and links are valid for the new type. |
+| Rename / retype | Change the `[Type] Title` line in **every** occurrence across all files, including the type and title of `#id [Type] Title` references. Check that the new identity does not already exist. If the type changes, check its properties and links are valid for the new type. If the task has no `id` property and the new title slugs differently, add `id: <old id>` so URLs and `#id` references keep working. |
+| Change id | Set the `id` property and rewrite every `#old-id` reference to the new id. |
 | Edit properties / description | Edit the home occurrence only. |
 | Add link | Append to the matching labeled list in the home occurrence; create the `<Link>:` list if missing. |
 | Remove link | Delete the list entry declaring it (it may be on either side, under either name). |

@@ -56,6 +56,7 @@ export class Plandown {
   db!: Db;
   private files = new Map<string, ParsedFile>();
   private occ = new Map<string, Occ[]>();
+  private fixes: Edit[] = [];
   private queue: Promise<unknown> = Promise.resolve();
 
   private constructor(readonly dir: string) {}
@@ -85,14 +86,15 @@ export class Plandown {
     const own = parsed.find(p => p.file === FORMAT_FILE), files = parsed.filter(p => p !== own);
     const builtin = parseMarkdown(FORMAT_FILE, await readFile(BUILTIN_FORMAT, 'utf8'));
     const { format, diagnostics } = own ? parseFormat(own, parseFormat(builtin).format.roles) : parseFormat(builtin);
-    const { db, occ } = buildDb(format, diagnostics, files, folders.sort(byName));
+    const { db, occ, fixes } = buildDb(format, diagnostics, files, folders.sort(byName));
     this.files = new Map(files.map(p => [p.file, p]));
     this.db = db;
     this.occ = occ;
+    this.fixes = fixes;
   }
 
   /** Database, occurrences and parsed files as of the last load, for pure readers (`query.ts`) and planners (`edit.ts`). */
-  get ctx(): Ctx { return { db: this.db, occ: this.occ, files: this.files }; }
+  get ctx(): Ctx { return { db: this.db, occ: this.occ, files: this.files, fixes: this.fixes }; }
 
   /** Applies an operation; returns the id of the task to focus. Throws (without writing) on invalid input or files changed on disk. */
   apply(op: Op): Promise<string | undefined> { return this.write(op).then(w => w.id); }
@@ -101,7 +103,7 @@ export class Plandown {
   write(op: Op): Promise<Written> {
     return this.run(async () => {
       const before = this.db;
-      const { edits, id, mkdir: dir, rmdir: gone, moves = [], prune } = plan({ db: this.db, occ: this.occ, files: this.files }, op);
+      const { edits, id, mkdir: dir, rmdir: gone, moves = [], prune } = plan(this.ctx, op);
       const byFile = new Map<string, Edit[]>();
       for (const e of edits) byFile.set(e.file, [...byFile.get(e.file) ?? [], e]);
 

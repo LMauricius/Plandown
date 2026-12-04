@@ -42,32 +42,34 @@ The GUI keeps its own convention (description headings relative to the title, `b
 
 - `plandown://format`: the effective format (types, property schemas, link types and reverses, `$meta.roles`), built-in fallback included. Claude Code reads it with its resource tools.
 
-There is no per-task resource: ids contain brackets and spaces, which make resource URIs awkward, and `get` covers the need.
+There is no per-task resource; `get` covers the need.
 
 ## Tools
 
 General rules (stated once in the server's [instructions](#server-instructions)):
-- Task ids are `[Type] Title`; they carry the title, so every result keyed by id already says what the task is. A rename changes the id.
+- Tools name tasks by their short ids (`Task.anchor`, see [Task ids](Database.md#task-ids)): `c-crash` for `[Bug] C++ crash`. Ids survive renames (Plandown pins them), so an id Claude noted earlier stays valid. The full `[Type] Title` form appears only in Markdown (task texts, descriptions, outline rows) and is never accepted as an id. A shared id names no task; using it is an error that points to `check`.
 - A tree path is a node's `/`-separated stem relative to the root (`work/plan` for `work/plan.md` and the folder `work/plan/`); `''` is the root.
 - Plain text results (`outline`, `check`) are text; the others are compact JSON. Errors are tool errors (`isError`) carrying the message from `edit.ts` or the store.
 
 ### Read
 
-- **`find({ text?, type?, done?, where?, under?, limit = 50 })`**: tasks in file order, as `{ id, match? }` entries plus the total count.
-  - `text`: a case-insensitive substring of the id or the description. When it matches only the description, `match` holds the first matching line (cut to 120 characters), so Claude can judge relevance without reading the description.
+- **`find({ text?, type?, done?, where?, under?, path?, limit = 50, fields?, props?, context = 0 })`**: tasks in file order, as `{ id, match?, ...fields }` entries plus the total count.
+  - `text`: a case-insensitive substring of the task text as written in its file (title line, property block, description, link lists).
+  - `context`: with `text`, `match` holds that many lines centered on the first matching one (each cut to 200 characters), so Claude can judge relevance without reading the task. 0 shows no match.
+  - `fields`, `props`: as in `get` (none by default); `fields: ["title"]` says what each task is.
   - `type`: one type name. `done`: compared with the `done` role's value; tasks whose type has no such role never match.
   - `where`: property values that must match exactly (`{ "status": "open" }`).
-  - `under`: a task id (its Subtask descendants) or a tree path (tasks homed in files at or below it).
+  - `under`: a task id (its Subtask descendants). `path`: a tree path (tasks homed in files at or below it). Separate arguments, since a task id and a tree path may be spelled alike.
   - No cursor: past the limit, Claude narrows the query.
-- **`outline({ under?, depth = 2, limit = 200 })`**: a compact indented outline, one row per line.
-  - Without `under` (or with a tree path) it follows the tree: folders and files as `- name/` and `- name.md`, nodes merged with their task as the task row, then top-level tasks; task rows expand through their Subtask links. With a task id, it starts at that task.
-  - Task row: `- [Type] Title`, then ` ✓` if done (types with the `done` role), then ` 2h/5h` (spent and effort totals from `db.totals`, when not both zero), then ` (+3)` if `depth` hides children.
+- **`outline({ under?, path?, depth = 2, limit = 200, fields? })`**: a compact indented outline, one row per line.
+  - Without `under` (or with `path`) it follows the tree: folders and files as `- name/` and `- name.md`, nodes merged with their task as the task row, then top-level tasks; task rows expand through their Subtask links. With `under` (a task id), it starts at that task.
+  - Task row: `- id: [Type] Title`, then ` ✓` if done (types with the `done` role), then ` 2h/5h` (spent and effort totals from `db.totals`, when not both zero), then ` (+3)` if `depth` hides children. `fields` keeps only some of `id`, `task`, `done` and `time`.
   - Shared subtasks appear under every parent; a task already on the current path is printed once more without children (cycles).
   - Past `limit` rows, a last line says how many were left out.
 - **`get({ ids, fields?, props? })`**: one entry per id, `{ id, ...fields }`; an unknown id yields `{ id, error }` instead of failing the call. At most 50 ids.
-  - `fields`: any of `props`, `description`, `links`, link type names (`Subtask`, `Blocks`, `Parent`, …), `text` and `diagnostics`. Default: `props`, `description` and `links`.
+  - `fields`: any of `type`, `title`, `props`, `description`, `links`, link type names (`Subtask`, `Blocks`, `Parent`, …), `text` and `diagnostics`. Default: `props`, `description` and `links`.
   - `props`: the property names to return (default all). Names the task does not have are left out.
-  - `links`: every link of the task, grouped by link type name as the task itself would label it: outgoing edges under their type, incoming ones under their reverse (an incoming Subtask link is `Parent`). Link type names in `fields` (without `links`) return `links` with only those groups; a group the task lacks is an empty list.
+  - `links`: every link of the task as short ids, grouped by link type name as the task itself would label it: outgoing edges under their type, incoming ones under their reverse (an incoming Subtask link is `Parent`). Link type names in `fields` (without `links`) return `links` with only those groups; a group the task lacks is an empty list.
   - `text`: the whole task text, exactly as in-place edits match it.
   - `diagnostics`: those on the task text's lines, as `line: severity: message` strings.
 - **`check({ id?, file?, limit = 50 })`**: diagnostics as `file:line: severity: message` lines (the format of `cli.js check`), plus a count of those left out.
@@ -90,7 +92,7 @@ Absent in read-only mode.
 - **`track({ id, action: 'start' | 'stop' | 'lap' | 'log', hours? })`**: the timer ops in one tool; `hours` only with `log`.
 
 Each write returns `{ id, files, removed?, diagnostics }`:
-- `id`: the task afterwards (the new id after a rename).
+- `id`: the task afterwards (a changed id after an explicit `id` change; a group or moved node gives its tree path).
 - `files`: the files written, created, moved or deleted.
 - `removed`: the task ids that no longer exist (a `delete`, or a description edit that dropped a subtask heading).
 - `diagnostics`: only those the write introduced (the multiset of file, severity and message before and after), so old problems do not repeat on every call.
@@ -105,6 +107,7 @@ Always registered (also in read-only mode), since a host may start later; withou
   - `view`: the active Plandown tab (`{ id }`, `{ path }` or `{ view: 'graph' | 'time' }`), if any.
   - `selection`: the selected tree tasks.
   - `editor`: the active text editor's `{ file, line, id? }`, where `id` is the innermost task whose occurrence contains the line.
+  - Hosts answer with task ids (`[Type] Title`); the tool maps them to short ids, and `open` maps the other way, so the host protocol never changes with the id scheme.
 - **`open({ target, pin?, reveal? })`**: `target` is `{ id }`, `{ path }` or `{ view: 'graph' | 'time' }`. Opens a preview tab without taking the keyboard focus, so the user keeps typing in Claude Code; `pin` opens a pinned tab instead, `reveal` also reveals the row in the tree.
 
 ### Annotations
@@ -117,7 +120,7 @@ The `instructions` field carries the shared rules once, so tool descriptions sta
 - The root's absolute path, so Claude picks the right server for a file it is editing.
 - Ids and tree paths, as above.
 - The task text view and its heading levels.
-- Reading strategy: decide from titles first (`find`, `outline`), then read links (`get` with `fields: ["links"]`), and read descriptions only for tasks that look relevant. Request only the properties needed.
+- Reading strategy: decide from titles first (`outline`, `find` with `fields: ["title"]` or `context`), then read links (`get` with `fields: ["links"]`), and read descriptions only for tasks that look relevant. Request only the properties needed.
 - Editing strategy: prefer `old`/`new` for small edits, `props` patches for properties, and `link`/`unlink` for links; `description` only for full rewrites.
 - Merge patch and in-place edit semantics, and the write result shape.
 - `plandown://format` holds the types, properties and link types.
@@ -132,6 +135,7 @@ All additive; the GUI keeps sending the fields it sends today.
 - **`db.ts`** takes `subtree` from `edit.ts` (exported, used by `move`, `find` and `outline`).
 - **New `query.ts`**: `find`, `outline` and the `get` field selection, pure functions over `Db` (and the parsed files for `text`), unit-tested without disk.
 - **`store.ts`** creates missing parent folders of a created file (fixes the `ENOENT` in `KnownIssues-Edit.md`).
+- **Short ids**: `db.ts` gives every task an id (`Task.anchor`, looked up through `Db.anchors`) and resolves `#id` references; `edit.ts` keeps ids stable (numbered on create, pinned on rename) and rewrites references when they change. See [Task ids](Database.md#task-ids).
 
 ## Host sockets
 

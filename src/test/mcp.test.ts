@@ -69,11 +69,12 @@ test('update: merge patch, whole description, in-place edits and renames through
   await pd.apply({ op: 'update', id: '[T] N', old: 'N', new: 'M', all: true });
   assert.equal(pd.db.tasks['[T] M'].body[0], 'About M');
 
-  // A changed title line renames: other occurrences follow, and the file merged with the task
+  // A changed title line renames: other occurrences follow, and the file merged with the task. Without an id role
+  // (this format has none) the id follows the title
   writeFileSync(join(d, 'e.md'), '# [T] E\nAbout E\n');
   await pd.reload();
-  const r = await run(pd, 'update', { id: '[T] E', old: '# [T] E', new: '# [T] F' });
-  assert.deepEqual(r, { id: '[T] F', files: ['e.md', 'F.md'], removed: ['[T] E'], diagnostics: [] });
+  const r = await run(pd, 'update', { id: 'e', old: '# [T] E', new: '# [T] F' });
+  assert.deepEqual(r, { id: 'f', files: ['e.md', 'F.md'], removed: ['e'], diagnostics: [] });
   assert.equal(read(d, 'F.md'), '# [T] F\nAbout E\n');
   await pd.apply({ op: 'update', id: '[T] A', old: '# [T] A', new: '# [T] Z' });
   assert.equal(read(d, 'b.md'), '# [T] D\n\n- [T] Z\n');
@@ -98,46 +99,62 @@ test('queries: find, outline, get and check', async () => {
     'g/h.md': '# [T] H\n',
   });
   const pd = await Plandown.open(d), ctx = pd.ctx;
-  assert.deepEqual(find(ctx, { text: 'needle' }), { tasks: [{ id: '[T] A', match: 'Has a needle here.' }, { id: '[N] Needle' }], total: 2 });
-  assert.deepEqual(find(ctx, { done: false }).tasks.map(t => t.id), ['[T] A', '[T] C', '[T] D', '[T] H'], 'types without the done role never match');
-  assert.deepEqual(find(ctx, { where: { s: 'open' } }).tasks, [{ id: '[T] B' }]);
-  assert.deepEqual(find(ctx, { under: '[T] B' }).tasks, [{ id: '[T] D' }]);
-  assert.deepEqual(find(ctx, { under: 'g', type: 'T' }).tasks, [{ id: '[T] H' }]);
-  assert.deepEqual(find(ctx, { limit: 1 }), { tasks: [{ id: '[T] A' }], total: 6 });
-  assert.throws(() => find(ctx, { under: 'nope' }), /No task or tree path/);
+  assert.deepEqual(find(ctx, { text: 'needle' }), { tasks: [{ id: 'a' }, { id: 'needle' }], total: 2 });
+  assert.deepEqual(find(ctx, { text: 'needle', context: 1 }).tasks, [{ id: 'a', match: 'Has a needle here.' }, { id: 'needle', match: '# [N] Needle' }]);
+  assert.deepEqual(find(ctx, { text: 'needle', context: 3, limit: 1 }).tasks, [{ id: 'a', match: '\nHas a needle here.\n' }]);
+  assert.deepEqual(find(ctx, { text: 'EFFORT: 3' }).tasks, [{ id: 'a' }], 'the task text as written, properties included');
+  assert.deepEqual(find(ctx, { type: 'N', fields: ['type', 'title', 'props'] }).tasks, [{ id: 'needle', type: 'N', title: 'Needle', props: { bad: 1 } }]);
+  assert.deepEqual(find(ctx, { done: false }).tasks.map(t => t.id), ['a', 'c', 'd', 'h'], 'types without the done role never match');
+  assert.deepEqual(find(ctx, { where: { s: 'open' } }).tasks, [{ id: 'b' }]);
+  assert.deepEqual(find(ctx, { under: 'b' }).tasks, [{ id: 'd' }]);
+  assert.deepEqual(find(ctx, { path: 'g', type: 'T' }).tasks, [{ id: 'h' }]);
+  assert.deepEqual(find(ctx, { limit: 1 }), { tasks: [{ id: 'a' }], total: 6 });
+  assert.throws(() => find(ctx, { under: 'nope' }), /No task nope/);
+  assert.throws(() => find(ctx, { under: '[T] A' }), /No task/, 'full forms are not ids');
+  assert.throws(() => find(ctx, { path: 'nope' }), /No tree path/);
 
-  assert.equal(outline(ctx), '- a.md\n  - [T] A 0h/3h (+2)\n  - [N] Needle\n- g/\n  - [T] H', 'the tree: A and C are each other\'s subtasks, H merges with its file');
-  assert.equal(outline(ctx, { under: '[T] A', depth: 3 }), '- [T] A 0h/3h\n  - [T] B ✓\n    - [T] D\n  - [T] C 0h/3h\n    - [T] A 0h/3h', 'a cycle stops at the repeated task');
-  assert.equal(outline(ctx, { under: 'g', limit: 1 }), '- g/\n… 1 more rows');
+  assert.equal(outline(ctx), '- a.md\n  - a: [T] A 0h/3h (+2)\n  - needle: [N] Needle\n- g/\n  - h: [T] H', 'the tree: A and C are each other\'s subtasks, H merges with its file');
+  assert.equal(outline(ctx, { under: 'a', depth: 3 }), '- a: [T] A 0h/3h\n  - b: [T] B ✓\n    - d: [T] D\n  - c: [T] C 0h/3h\n    - a: [T] A 0h/3h', 'a cycle stops at the repeated task');
+  assert.equal(outline(ctx, { under: 'a', depth: 1, fields: ['id', 'done'] }), '- a\n  - b ✓ (+1)\n  - c (+1)');
+  assert.equal(outline(ctx, { path: 'g', limit: 1 }), '- g/\n… 1 more rows');
   assert.equal(outline(ctx, { depth: 1 }), '- a.md (+2)\n- g/ (+1)');
+  assert.throws(() => outline(ctx, { fields: ['props'] }), /Outline fields are/);
+  assert.throws(() => outline(ctx, { under: 'a', path: 'g' }), /not both/);
 
-  assert.deepEqual(get(ctx, { ids: ['[T] C', 'x'], fields: ['links', 'Parent', 'Blocked by', 'props'], props: ['done'] }), [
-    { id: '[T] C', links: { Parent: ['[T] A'], 'Blocked by': ['[T] A'], Subtask: ['[T] A'] }, props: {} },
+  assert.deepEqual(get(ctx, { ids: ['c', 'x'], fields: ['links', 'Parent', 'Blocked by', 'props'], props: ['done'] }), [
+    { id: 'c', links: { Parent: ['a'], 'Blocked by': ['a'], Subtask: ['a'] }, props: {} },
     { id: 'x', error: 'No task x' },
   ]);
-  assert.deepEqual(get(ctx, { ids: ['[N] Needle'], fields: ['text', 'diagnostics'] }), [{ id: '[N] Needle', text: '# [N] Needle\n    bad: 1', diagnostics: ['2: warning: [N] does not declare property "bad"'] }]);
-  assert.deepEqual(get(ctx, { ids: ['[T] C'], fields: ['Parent', 'id', 'Blocks'] }), [{ id: '[T] C', links: { Parent: ['[T] A'], id: [], Blocks: [] } }], 'link type names fill links only');
-  assert.equal(get(ctx, { ids: ['[T] A'] })[0].description, 'Has a needle here.');
-  assert.equal(check(ctx, { id: '[N] Needle' }), 'a.md:24: warning: [N] does not declare property "bad"');
+  assert.deepEqual(get(ctx, { ids: ['needle'], fields: ['text', 'diagnostics'] }), [{ id: 'needle', text: '# [N] Needle\n    bad: 1', diagnostics: ['2: warning: [N] does not declare property "bad"'] }]);
+  assert.deepEqual(get(ctx, { ids: ['c'], fields: ['Parent', 'id', 'Blocks'] }), [{ id: 'c', links: { Parent: ['a'], id: [], Blocks: [] } }], 'link type names fill links only');
+  assert.deepEqual(get(ctx, { ids: ['c'], fields: ['type', 'title'] }), [{ id: 'c', type: 'T', title: 'C' }]);
+  assert.equal(get(ctx, { ids: ['a'] })[0].description, 'Has a needle here.');
+  assert.equal(check(ctx, { id: 'needle' }), 'a.md:24: warning: [N] does not declare property "bad"');
   assert.equal(check(ctx, { file: 'g/h.md' }), 'No diagnostics');
 });
 
 test('mcp tools: write results report new diagnostics only, stale edits retry, read-only drops writes', async () => {
   const d = folder({ 'a.md': '# [Task] A\n    oops: 1\n\n## [Task] B\n' });
   const pd = await Plandown.open(d);
-  assert.deepEqual(await run(pd, 'update', { id: '[Task] A', props: { effort: 1 } }), { id: '[Task] A', files: ['a.md'], diagnostics: [] }, 'the old warning is not repeated');
-  assert.deepEqual(await run(pd, 'link', { from: '[Task] B', type: 'Nope', to: '[Task] A' }).catch(e => e.message), 'Link "Nope" of [Task] cannot target [Task]');
-  assert.deepEqual(await run(pd, 'update', { id: '[Task] B', old: '# [Task] B', new: '# [Task] B\n    bad: x' }),
-    { id: '[Task] B', files: ['a.md'], diagnostics: ['a.md:6: warning: [Task] does not declare property "bad"'] });
-  assert.deepEqual(await run(pd, 'delete', { id: '[Task] A' }), { id: '[Task] A', files: ['a.md'], removed: ['[Task] A', '[Task] B'], diagnostics: [] });
+  assert.deepEqual(await run(pd, 'update', { id: 'a', props: { effort: 1 } }), { id: 'a', files: ['a.md'], diagnostics: [] }, 'the old warning is not repeated');
+  assert.deepEqual(await run(pd, 'link', { from: 'b', type: 'Nope', to: 'a' }).catch(e => e.message), 'Link "Nope" of [Task] cannot target [Task]');
+  assert.deepEqual(await run(pd, 'update', { id: 'b', old: '# [Task] B', new: '# [Task] B\n    bad: x' }),
+    { id: 'b', files: ['a.md'], diagnostics: ['a.md:6: warning: [Task] does not declare property "bad"'] });
+  assert.deepEqual(await run(pd, 'delete', { id: 'a' }), { id: 'a', files: ['a.md'], removed: ['a', 'b'], diagnostics: [] });
 
   // Changed on disk after the load: refused, reloaded and planned again
   await run(pd, 'create', { type: 'Task', title: 'X' });
   writeFileSync(join(d, 'a.md'), '# [Task] X\nNote\n');
-  assert.deepEqual(await run(pd, 'track', { id: '[Task] X', action: 'log', hours: 2 }), { id: '[Task] X', files: ['a.md'], diagnostics: [] });
+  assert.deepEqual(await run(pd, 'track', { id: 'x', action: 'log', hours: 2 }), { id: 'x', files: ['a.md'], diagnostics: [] });
   assert.equal(read(d, 'a.md'), '# [Task] X\n    spent: 2\n\nNote\n');
-  await assert.rejects(run(pd, 'move', { id: '[Task] X' }), /Give parent/);
-  await assert.rejects(run(pd, 'track', { id: '[Task] X', action: 'start', hours: 1 }), /"hours" goes with "log"/);
+  await assert.rejects(run(pd, 'move', { id: 'x' }), /Give parent/);
+  await assert.rejects(run(pd, 'track', { id: 'x', action: 'start', hours: 1 }), /"hours" goes with "log"/);
+  await assert.rejects(run(pd, 'track', { id: '[Task] X', action: 'start' }), /No task \[Task\] X/, 'full forms are not ids');
+
+  // A taken title is numbered apart, and links are written with the id
+  assert.equal((await run(pd, 'create', { type: 'Task', title: 'x', parent: 'x' })).id, 'x-2');
+  assert.deepEqual((await run(pd, 'link', { from: 'x-2', type: 'Subtask', to: 'x' })).id, 'x-2');
+  assert.ok(read(d, 'a.md').endsWith('## [Task] x\n    id: x-2\n\n- #x [Task] X\n'));
 
   assert.deepEqual(tools(pd, { readOnly: true }).map(t => t.name), ['find', 'outline', 'get', 'check', 'focus', 'open']);
   assert.equal(tools(pd).length, 14);
@@ -160,8 +177,8 @@ test('host sockets: the most recently active host answers; leftovers are removed
     assert.ok(!existsSync(join(sockets, `${hash}-1`)), 'leftover removed');
     child.kill();
     await new Promise(ok => child.once('exit', ok));
-    assert.deepEqual(await run(pd, 'focus', {}), { selection: ['[Task] A'] });
-    assert.equal(await run(pd, 'open', { target: { id: '[Task] A' }, pin: true }), 'Opened');
+    assert.deepEqual(await run(pd, 'focus', {}), { selection: ['a'] }, 'hosts answer with task ids, agents get short ones');
+    assert.equal(await run(pd, 'open', { target: { id: 'a' }, pin: true }), 'Opened');
     assert.deepEqual(opened, [{ id: '[Task] A' }]);
     await assert.rejects(run(pd, 'open', { target: { id: 'a', path: 'b' } }), /must be one of/);
   } finally { child.kill(); own.close(); }

@@ -62,8 +62,9 @@ The `[*]` heading is **not a type**: its properties belong to every type and mus
 | `effort` | number | Estimated hours, summed over subtasks. |
 | `spent` | number | Hours spent, summed over subtasks. |
 | `timer` | datetime | Start of the running timer (needs `spent` too). Managed by the GUI; do not write it by hand. |
+| `id` | string | Explicit task id, used in URLs and `#id` references instead of the title's slug. |
 
-A role a type leaves unset falls back to the built-in format, whose `[*]` section declares `done`, `effort`, `spent` and `started` with roles `done`, `effort`, `spent`, `timer`: a same-named property of the matching type takes the role. A type with no property for a role lacks that feature.
+A role a type leaves unset falls back to the built-in format, whose `[*]` section declares `done`, `effort`, `spent`, `started` and `id` with roles `done`, `effort`, `spent`, `timer`, `id`: a same-named property of the matching type takes the role. A type with no property for a role lacks that feature (without `id`, a task's id always follows its title, and Plandown cannot number or pin ids).
 
 ## Link types
 

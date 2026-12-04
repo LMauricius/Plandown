@@ -1,6 +1,6 @@
 /**
  * Markdown structure parser. Finds `[Type] Title` headings (tasks) with their YAML property blocks, descriptions and
- * (labeled) lists of `[Type] Title` bullets (references), and records line ranges so edits can rewrite files surgically.
+ * (labeled) lists of `[Type] Title` or `#id` bullets (references), and records line ranges so edits can rewrite files surgically.
  * Knows nothing about task types; `format.ts` and `db.ts` interpret the result.
  */
 import { parse as parseYaml } from 'yaml';
@@ -36,7 +36,8 @@ export interface Node {
   title: string;
   line: number;              // title line
   kind: 'heading' | 'bullet';
-  prefix: string;            // title line text before `[Type]` (`## `, `  - [x] `)
+  prefix: string;            // title line text before `[Type]` or `#id` (`## `, `  - [x] `)
+  ref: string | null;        // a bullet written as `#id`: the id it names; `type` and `title` are then optional ('' when absent)
   props?: Props;             // YAML block including its opening and closing lines
   own: Range;                // body: content after the props up to the next task heading; where new lists are appended
   spans: Span[];             // task-list blocks in `own`; the text between them is the description
@@ -69,6 +70,10 @@ export const DOC_END = /^[ \t]*(?:---|\.\.\.)[ \t]*$/;
 const LEGACY = 'Property block uses the "---" style, which was supported before and has been replaced by indented blocks; editing the properties converts it';
 // optional checkbox, then `[Type] Title`; `](` (a link) does not match because whitespace must follow `]`
 const TASK = /^(\[[ xX]\][ \t]+)?\[([^\[\]\r\n]+)\][ \t]+(\S.*?)[ \t]*$/;
+/** Task id: slug-like runs of letters, marks, digits and `_` joined by single hyphens (what `idSlug` produces). */
+export const ID = '[\\p{L}\\p{M}\\p{N}\\p{Pc}]+(?:-[\\p{L}\\p{M}\\p{N}\\p{Pc}]+)*';
+// optional checkbox, then `#id` alone or followed by `[Type] Title`; anything else after the id makes the bullet plain text (`- #todo buy milk`)
+const REF = new RegExp(`^(\\[[ xX]\\][ \\t]+)?#(${ID})(?:[ \\t]+\\[([^\\[\\]\\r\\n]+)\\][ \\t]+(\\S.*?))?[ \\t]*$`, 'u');
 
 /** Leading whitespace width; content columns and YAML de-indentation depend on it. Tabs count as 1 (shortcut: mixed tabs/spaces indentation is not normalized). */
 export const indentOf = (line: string) => line.length - line.trimStart().length;
@@ -107,6 +112,14 @@ export function matchTask(text: string): { pre: string; type: string; title: str
   const m = TASK.exec(text);
   if (!m || /^\s*[xX]?\s*$/.test(m[2])) return null;
   return { pre: m[1] ?? '', type: m[2].trim(), title: m[3] };
+}
+
+/** Reference bullet text: `[Type] Title` (`ref` null), or `#id` with an optional `[Type] Title` ('' when absent). */
+export function matchItem(text: string): { pre: string; type: string; title: string; ref: string | null } | null {
+  const t = matchTask(text);
+  if (t) return { ...t, ref: null };
+  const m = REF.exec(text);
+  return m && { pre: m[1] ?? '', ref: m[2], type: m[3]?.trim() ?? '', title: m[4] ?? '' };
 }
 
 /** Whether two list markers continue one list (CommonMark): the same bullet character, or the same ordered delimiter. */
@@ -267,9 +280,9 @@ export function parseMarkdown(file: string, text: string): ParsedFile {
     return c + 1;
   }
 
-  function mk(kind: Node['kind'], line: number, prefix: string, t: { type: string; title: string }, blockEnd: number): Node {
+  function mk(kind: Node['kind'], line: number, prefix: string, t: { type: string; title: string; ref?: string | null }, blockEnd: number): Node {
     const r = { start: line + 1, end: line + 1 };
-    const node: Node = { type: t.type, title: t.title, line, kind, prefix, own: r, spans: [], block: { start: line, end: blockEnd }, lists: [], children: [], list: null };
+    const node: Node = { type: t.type, title: t.title, line, kind, prefix, ref: t.ref ?? null, own: r, spans: [], block: { start: line, end: blockEnd }, lists: [], children: [], list: null };
     pf.nodes.push(node);
     return node;
   }
@@ -278,7 +291,7 @@ export function parseMarkdown(file: string, text: string): ParsedFile {
   const hasTaskContent = (from: number, to: number) => {
     for (let k = from; k < to; k++) {
       const b = skip[k] ? null : BULLET.exec(lines[k]);
-      if ((opens.has(k) && YAML_FENCE.test(lines[k])) || (b && matchTask(b[4]))) return true;
+      if ((opens.has(k) && YAML_FENCE.test(lines[k])) || (b && matchItem(b[4]))) return true;
     }
     return false;
   };
@@ -310,12 +323,12 @@ export function parseMarkdown(file: string, text: string): ParsedFile {
       while (j < end) {
         const bb = skip[j] ? null : BULLET.exec(lines[j]);
         if (!bb || bb[1].length !== col || !sameMarker(bb[2], b[2])) break;
-        const contentCol = col + bb[2].length + bb[3].length, e = itemEnd(j, contentCol, end), t = matchTask(bb[4]);
+        const contentCol = col + bb[2].length + bb[3].length, e = itemEnd(j, contentCol, end), t = matchItem(bb[4]);
         if (t) {
           const node = mk('bullet', j, bb[1] + bb[2] + bb[3] + t.pre, t, e);
           node.list = list;
           list.items.push(node);
-          if (hasTaskContent(j + 1, e)) diag(j, 'warning', `A bullet only refers to [${t.type}] ${t.title}; the properties and tasks nested under it are ignored (a task needs its own heading)`);
+          if (hasTaskContent(j + 1, e)) diag(j, 'warning', `A bullet only refers to ${t.ref !== null ? '#' + t.ref : `[${t.type}] ${t.title}`}; the properties and tasks nested under it are ignored (a task needs its own heading)`);
           hasTask = true;
         } else if (parseBody(j + 1, e, owner, false)) hasTask = true;
         list.end = j = e;

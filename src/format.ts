@@ -20,8 +20,8 @@ export type PropType = typeof PROP_TYPES[number];
 
 export interface PropSchema { type: PropType; enum?: (string | number)[]; description?: string }
 
-/** Roles Plandown gives behavior to, with the property type each needs. `timer` holds the running timer's start. */
-export const ROLES = { done: 'boolean', effort: 'number', spent: 'number', timer: 'datetime' } as const;
+/** Roles Plandown gives behavior to, with the property type each needs. `timer` holds the running timer's start, `id` an explicit task id. */
+export const ROLES = { done: 'boolean', effort: 'number', spent: 'number', timer: 'datetime', id: 'string' } as const;
 export type Role = keyof typeof ROLES;
 export type Roles = Partial<Record<Role, string>>;
 
@@ -103,6 +103,7 @@ export function parseFormat(pf: ParsedFile, fallback: Roles = {}): { format: For
       if (list.label === SUBTASK || list.label === PARENT) { err(list.labelLine, `"${list.label}" is a built-in link type`); continue; }
       const entries = (t.links[list.label] ??= {});
       for (const item of list.items) {
+        if (item.ref !== null) { err(item.line, 'Link targets in the format file are written as "[Type] Description", not "#id"'); continue; }
         if (item.type in entries) err(item.line, `Link "${list.label}" of [${t.name}] lists [${item.type}] twice`);
         entries[item.type] = item.title;
         lineOf.set(`${t.name}\0${list.label}\0${item.type}`, item.line);

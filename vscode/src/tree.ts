@@ -42,14 +42,14 @@ export const basesOf = (root: Root) => [root.uri.fsPath, vscode.workspace.getWor
 
 /**
  * URI a dragged row or page link carries, as the GUI's in a webview (its `diskLink` under the root's URI): a node's file or
- * folder, a task merged with a file that file, any other task its home file plus `#<anchor>`. It names the database
+ * folder, a task merged with a file that file, any other task its home file plus `#<fragment>`. It names the database
  * exactly, and a drop on the editor area opens the file.
  */
 export function dragUri(root: Root, to: { id: string } | { path: string }): vscode.Uri | undefined {
   const db = root.pd.db, n = findIn(db.tree, n => 'id' in to ? n.task === to.id : n.path === to.path);
   if (n) return vscode.Uri.joinPath(root.uri, n.file ?? n.path);
   const t = 'id' in to ? db.tasks[to.id] : undefined;
-  return t && vscode.Uri.joinPath(root.uri, t.home.file).with({ fragment: t.anchor });
+  return t && vscode.Uri.joinPath(root.uri, t.home.file).with({ fragment: t.fragment });
 }
 
 /**

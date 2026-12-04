@@ -41,7 +41,7 @@ test('format: [*] properties go to every type; folders without a format file use
   const m = await Plandown.open(d);
   assert.deepEqual(m.db.diagnostics, []);
   assert.deepEqual(Object.keys(m.db.format.types), ['Task']);
-  assert.deepEqual(Object.keys(m.db.format.types.Task.props), ['done', 'effort', 'spent', 'started']);
+  assert.deepEqual(Object.keys(m.db.format.types.Task.props), ['done', 'effort', 'spent', 'started', 'id']);
 });
 
 test('format: roles map behavior to properties; unset roles fall back to same-named properties', async () => {
@@ -58,7 +58,7 @@ test('format: roles map behavior to properties; unset roles fall back to same-na
     'Role "done" needs a boolean property; "Hours" is a number',
     'Role "timer" needs a datetime property; "Since" is a string',
     'Role "effort" must name a property of [A]',
-    'Unknown role "size"; roles are done, effort, spent, timer',
+    'Unknown role "size"; roles are done, effort, spent, timer, id',
   ]);
   const dup = parseFormat(parseMarkdown('plandown-format.md', '# [A] a\n    $meta:\n      roles: { effort: E, spent: E }\n    E: number\n'));
   assert.deepEqual(dup.format.types.A.roles, { effort: 'E' });
@@ -105,10 +105,73 @@ test('db: interwoven files merge into one task with links from headings and list
   assert.equal(m.db.tasks['[Task] Recipe import'].occurrences.length, 2);
 });
 
-test('db: anchors follow GitHub heading slugs and stay unique', () => {
-  const { format } = parseFormat(parseMarkdown('plandown-format.md', '# [T] t\n'));
-  const { db } = buildDb(format, [], [parseMarkdown('a.md', '# [T] Fix: Ünicode_ok\n# [T] A.b\n# [T] Ab\n')]);
-  assert.deepEqual(Object.values(db.tasks).map(t => t.anchor), ['t-fix-ünicode_ok', 't-ab', 't-ab-1']);
+test('db: short ids from titles or the id role; shared ids are errors; #id references resolve, by title when the id is unknown', () => {
+  const { format } = parseFormat(parseMarkdown('plandown-format.md', '# [*] all\n    id: string\n\n# [T] t\n\n# [U] u\n'), { id: 'id' });
+  const pf = parseMarkdown('a.md', [
+    '# [T] Fix: Ünicode_ok', '# [T] A - b', '# [U] C++ crash', '# [T] Pinned', '    id: pin', '# [T] Bad', '    id: Not OK',
+    '# [T] Same', '# [U] Same', '# [T] !!!', '# [T] constructor', '# [T] __proto__',
+    '# [T] Refs', '- #c-crash', '- #pin [T] Wrong', '- #gone [T] A - b', '- #gone2 [T] C++ crash', '- #same', '- #nope', '- [x] #constructor', '- #__proto__', '- #todo buy milk',
+  ].join('\n'));
+  const { db, fixes } = buildDb(format, [], [pf]);
+  assert.deepEqual(Object.values(db.tasks).map(t => t.anchor), ['fix-ünicode_ok', 'a-b', 'c-crash', 'pin', 'bad', 'same', 'same', 't-1', 'constructor', '__proto__', 'refs']);
+  assert.equal(db.tasks['[T] A - b'].fragment, 't-a---b');
+  assert.equal(db.anchors.same, undefined);
+  assert.equal(db.anchors.constructor, '[T] constructor');
+  assert.ok(Object.hasOwn(JSON.parse(JSON.stringify(db.anchors)), '__proto__'), 'an own key, also after a trip to the GUI');
+  assert.deepEqual(db.diagnostics.map(d => d.message), [
+    'Id "Not OK" of [T] Bad must be lower-case letters, digits and "_", joined by single hyphens; the title\'s id is used',
+    '[T] !!! has no characters usable in an id; its id "t-1" depends on the order of the files, so set an "id" property',
+    'Id "same" is shared by [T] Same, [U] Same; give each an "id" property of its own',
+    'Id "same" is shared by [T] Same, [U] Same; give each an "id" property of its own',
+    '#pin is [T] Pinned, not [T] Wrong',
+    'No task #gone; [T] A - b has its title, so the reference points there (fixed with the next edit of this file)',
+    'No task #gone2; [U] C++ crash has its title, so the reference points there (fixed with the next edit of this file)',
+    'Id #same is ambiguous',
+    'No task #nope',
+  ]);
+  // Plain-text bullets stay text; resolved ones link (the second reference to C++ crash is the same link)
+  assert.deepEqual(db.edges.filter(e => e.from === '[T] Refs').map(e => e.to), ['[U] C++ crash', '[T] Pinned', '[T] A - b', '[T] constructor', '[T] __proto__']);
+  assert.equal(db.tasks['[U] C++ crash'].occurrences.length, 3);
+  const at = (l: string) => pf.lines.indexOf(l);
+  assert.deepEqual(fixes, [
+    { file: 'a.md', start: at('- #gone [T] A - b'), end: at('- #gone [T] A - b') + 1, lines: ['- #a-b [T] A - b'] },
+    { file: 'a.md', start: at('- #gone2 [T] C++ crash'), end: at('- #gone2 [T] C++ crash') + 1, lines: ['- #c-crash [U] C++ crash'] },
+  ]);
+});
+
+test('ids: create numbers taken ids, renames pin them, id changes rewrite #id references, fixes ride along with edits', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'plandown-'));
+  writeFileSync(join(d, 'a.md'), '# [Task] Login\n\n# [Task] Refs\n- #login\n- #login [Task] Login\n- [Task] Login\n');
+  writeFileSync(join(d, 'b.md'), '# [Task] Other\n- #lost [Task] Login\n\nText.\n');
+  const m = await Plandown.open(d);
+
+  // A taken auto id is numbered and written; a title without id characters gets `<type>-N`
+  assert.equal(await m.apply({ op: 'create', type: 'Task', title: 'login', file: 'a.md' }), '[Task] login');
+  assert.equal(await m.apply({ op: 'create', type: 'Task', title: '???', file: 'a.md' }), '[Task] ???');
+  assert.deepEqual([m.db.tasks['[Task] login'].props, m.db.tasks['[Task] ???'].props], [{ id: 'login-2' }, { id: 'task-1' }]);
+  await assert.rejects(m.apply({ op: 'create', type: 'Task', title: 'X', props: { id: 'login' }, file: 'a.md' }), /Id "login" is taken/);
+  await assert.rejects(m.apply({ op: 'create', type: 'Task', title: 'X', props: { id: 'Bad Id' }, file: 'a.md' }), /lower-case/);
+
+  // A rename pins the auto id; references with a title follow it, bare ones stay
+  await m.apply({ op: 'update', id: '[Task] Login', title: 'Sign in' });
+  assert.equal(read(d, 'a.md').split('\n\n# [Task] login')[0], '# [Task] Sign in\n    id: login\n\n# [Task] Refs\n- #login\n- #login [Task] Sign in\n- [Task] Sign in');
+  assert.equal(m.db.anchors.login, '[Task] Sign in');
+
+  // A new explicit id rewrites every #id reference (b.md's, found by its title, became one with the rename)
+  await m.apply({ op: 'update', id: '[Task] Sign in', patch: { id: 'sign-in' } });
+  assert.ok(read(d, 'a.md').includes('- #sign-in\n- #sign-in [Task] Sign in\n- [Task] Sign in'));
+  assert.equal(read(d, 'b.md'), '# [Task] Other\n- #sign-in [Task] Sign in\n\nText.\n');
+  await assert.rejects(m.apply({ op: 'update', id: '[Task] Sign in', patch: { id: 'login-2' } }), /Id "login-2" is taken/);
+
+  // A wrong id found by its title is fixed only once its file is edited for another reason
+  writeFileSync(join(d, 'c.md'), '# [Task] C\n- #nope [Task] Refs\n\nAbout C.\n');
+  await m.reload();
+  assert.deepEqual(m.db.edges.filter(e => e.from === '[Task] C').map(e => e.to), ['[Task] Refs']);
+  await m.apply({ op: 'update', id: '[Task] Refs', patch: { effort: 1 } });
+  assert.equal(read(d, 'c.md'), '# [Task] C\n- #nope [Task] Refs\n\nAbout C.\n');
+  await m.apply({ op: 'update', id: '[Task] C', patch: { effort: 2 } });
+  assert.equal(read(d, 'c.md'), '# [Task] C\n    effort: 2\n\n- #refs [Task] Refs\n\nAbout C.\n');
+  assert.deepEqual(m.db.diagnostics, []);
 });
 
 test('db: invalid links and properties are reported', async () => {
@@ -251,7 +314,7 @@ test('lists as formatters leave them: blank lines after labels and between items
   await m.apply({ op: 'link', from: '[T] E', type: 'Subtask', to: '[T] F' });
   await m.apply({ op: 'link', from: '[T] E', type: 'Subtask', to: '[T] G' });
   await m.apply({ op: 'create', type: 'T', title: 'H', parent: '[T] E' });
-  assert.equal(read(d, 'a.md').split('# [T] E\n')[1], 'Blocks:\n- [T] A\n\nSubtask:\n- [T] F\n- [T] G\n\n## [T] H\n\n# [T] F\n\n# [T] G\n\n# [T] B\n# [T] C\n# [T] D\n');
+  assert.equal(read(d, 'a.md').split('# [T] E\n')[1], 'Blocks:\n- [T] A\n\nSubtask:\n- #f [T] F\n- #g [T] G\n\n## [T] H\n\n# [T] F\n\n# [T] G\n\n# [T] B\n# [T] C\n# [T] D\n');
   assert.deepEqual(links(m, '[T] E'), ['Blocks [T] A', 'Subtask [T] F', 'Subtask [T] G', 'Subtask [T] H']);
 });
 
@@ -397,12 +460,12 @@ test('move: heading blocks keep their content, shift levels, and never land insi
 
   // Next to a sibling's reference bullet: a reference takes the slot, the block becomes a level-1 heading at the end of the file
   await move({ id: '[T] D', parent: '[T] A', sibling: '[T] C', after: true });
-  assert.equal(read(d, 'a.md'), '# [T] A\n- [T] C\n- [T] D\n\n# [T] E\n- [T] Ref\n\n# [T] C\n\n# [T] Ref\n\n###### [T] Deep\n\n# [T] D\nAbout D.\n\n## Notes\nN\n');
+  assert.equal(read(d, 'a.md'), '# [T] A\n- [T] C\n- #d [T] D\n\n# [T] E\n- [T] Ref\n\n# [T] C\n\n# [T] Ref\n\n###### [T] Deep\n\n# [T] D\nAbout D.\n\n## Notes\nN\n');
   assert.deepEqual(links(m, '[T] A'), ['Subtask [T] C', 'Subtask [T] D']);
 
   // Past level 6: a level-1 heading at the end of the file, referenced from the parent's list
   await move({ id: '[T] C', parent: '[T] Deep' });
-  assert.equal(read(d, 'a.md'), '# [T] A\n- [T] C\n- [T] D\n\n# [T] E\n- [T] Ref\n\n# [T] Ref\n\n###### [T] Deep\n\n- [T] C\n\n# [T] D\nAbout D.\n\n## Notes\nN\n\n# [T] C\n');
+  assert.equal(read(d, 'a.md'), '# [T] A\n- [T] C\n- #d [T] D\n\n# [T] E\n- [T] Ref\n\n# [T] Ref\n\n###### [T] Deep\n\n- #c [T] C\n\n# [T] D\nAbout D.\n\n## Notes\nN\n\n# [T] C\n');
   assert.deepEqual(links(m, '[T] Deep'), ['Subtask [T] C']);
   assert.deepEqual(m.db.diagnostics, []);
 
@@ -454,13 +517,13 @@ test('move: a parent takes its whole subtree; merged tasks move as their nodes, 
   assert.equal(await move({ id: '[T] S', parent: '[T] M' }), '[T] S');
   assert.ok(existsSync(join(d, 'M/S.md')) && !existsSync(join(d, 'L/S.md')));
   assert.equal(read(d, 'L.md'), '# [T] L\n- [T] U\n');
-  assert.ok(read(d, 'M.md').startsWith('# [T] M\n\n- [T] S\n\n## [T] P\n'));
+  assert.ok(read(d, 'M.md').startsWith('# [T] M\n\n- #s [T] S\n\n## [T] P\n'));
   assert.deepEqual(findNode(m.db.tree, 'M')?.kids.map(k => k.task), ['[T] S']);
 
   // Reordering under the same parent moves only the link; to the root, the link is dropped
   await move({ id: '[T] S', parent: '[T] L', from: '[T] M' });
   await move({ id: '[T] S', parent: '[T] L', sibling: '[T] U', after: false });
-  assert.equal(read(d, 'L.md'), '# [T] L\n- [T] S\n- [T] U\n');
+  assert.equal(read(d, 'L.md'), '# [T] L\n- #s [T] S\n- [T] U\n');
   await move({ id: '[T] S', near: '' });
   assert.ok(existsSync(join(d, 'S.md')));
   assert.equal(read(d, 'L.md'), '# [T] L\n- [T] U\n');
@@ -483,6 +546,9 @@ test('editor tokenizer: blocks, nested inline marks, fences and unclosed delimit
   assert.deepEqual([strong.kind, at(strong.start, strong.end), strong.kids[0].kind, code.kind, code.kids.length], ['strong', '**a *b***', 'em', 'code', 0]);
   assert.deepEqual([t[1].check, t[1].inl.map(i => [i.kind, i.url])], ['x', [['link', 'http://u']]]);
   assert.deepEqual([t[3].inl, t[5].inl], [[], []]);
+  // `#id` task references: links without markers, only after a space, `(` or the start, never a trailing hyphen
+  const r = '#a-b see (#c) x#d #e- #F_1';
+  assert.deepEqual(tokenize(r)[0].inl.map(i => [i.kind, i.url, i.open - i.start, r.slice(i.start, i.end)]), [['link', '#a-b', 0, '#a-b'], ['link', '#c', 0, '#c'], ['link', '#e', 0, '#e'], ['link', '#F_1', 0, '#F_1']]);
 });
 
 test('editor list keys: continue, end, indent, outdent and join items', () => {
@@ -730,7 +796,7 @@ test('link: placed next to a sibling; an own item moves there with its nested co
   const m = await Plandown.open(d);
   await m.apply({ op: 'link', from: '[T] A', type: 'Blocks', to: '[T] D', sibling: '[T] B' });
   await m.apply({ op: 'link', from: '[T] A', type: 'Blocks', to: '[T] B', sibling: '[T] C', after: true });
-  assert.equal(read(d, 'a.md').split('\n\n# [T] B')[0], '# [T] A\n\nBlocks:\n- [T] D\n- [T] C\n- [T] B\n  note');
+  assert.equal(read(d, 'a.md').split('\n\n# [T] B')[0], '# [T] A\n\nBlocks:\n- #d [T] D\n- [T] C\n- [T] B\n  note');
   await assert.rejects(m.apply({ op: 'link', from: '[T] A', type: 'Blocks', to: '[T] B' }));
   // Subtask: an unlabeled list counts; the new list gets its own label
   await m.apply({ op: 'link', from: '[T] A', type: 'Subtask', to: '[T] E' });
@@ -746,11 +812,11 @@ test('resolveLink: page links, tab URIs and file paths name tasks and nodes', as
   assert.deepEqual(resolveLink(db, `http://127.0.0.1:4848/view/${encodeURIComponent(t.anchor)}`), { id: t.id });
   assert.deepEqual(resolveLink(db, `view/${t.anchor}`), { id: t.id });
   assert.deepEqual(resolveLink(db, `vscode-webview://x/group/${node.path}`), { path: node.path });
-  assert.deepEqual(resolveLink(db, `file://${root}/.plandown-tasks/x?root=${encodeURIComponent(root)}&id=${encodeURIComponent(t.id)}`, [root]), { id: t.id });
-  assert.equal(resolveLink(db, `file:///other/.plandown-tasks/x?root=%2Fother&id=${encodeURIComponent(t.id)}`, [root]), undefined);
-  assert.deepEqual(resolveLink(db, `${t.home.file}#${t.anchor}`), { id: t.id });
-  assert.deepEqual(resolveLink(db, `file://${root}/${t.home.file.split('/').map(encodeURIComponent).join('/')}#${t.anchor}`, [root]), { id: t.id });
-  assert.deepEqual(resolveLink(db, `${rel}/${t.home.file}#${t.anchor}`, [root, ws]), { id: t.id });
+  assert.deepEqual(resolveLink(db, `file://${root}/.plandown-tasks/x?root=${encodeURIComponent(root)}&id=${encodeURIComponent(t.anchor)}`, [root]), { id: t.id });
+  assert.equal(resolveLink(db, `file:///other/.plandown-tasks/x?root=%2Fother&id=${encodeURIComponent(t.anchor)}`, [root]), undefined);
+  assert.deepEqual(resolveLink(db, `${t.home.file}#${t.fragment}`), { id: t.id });
+  assert.deepEqual(resolveLink(db, `file://${root}/${t.home.file.split('/').map(encodeURIComponent).join('/')}#${t.fragment}`, [root]), { id: t.id });
+  assert.deepEqual(resolveLink(db, `${rel}/${t.home.file}#${t.fragment}`, [root, ws]), { id: t.id });
   assert.deepEqual(resolveLink(db, `${root}/${node.file ?? node.path}`, [root]), { path: node.path });
   // Absolute paths need the root (and must lie in it)
   assert.equal(resolveLink(db, `${root}/${t.home.file}`), undefined);

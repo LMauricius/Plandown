@@ -36,12 +36,12 @@ The address bar follows what you look at, so you can bookmark a view, share it w
 | Address | Shows |
 |---|---|
 | `/` | The Tasks tab with no task selected |
-| `/view/<task-id>` | The Tasks tab with that task open |
+| `/view/<id>` | The Tasks tab with that task open |
 | `/group/<path>` | The page of a folder or file, for example `/group/launch/press-kit` |
 | `/graph` | The Graph tab |
 | `/time` | The Time tab |
 
-A task's ID is the anchor a Markdown viewer gives its heading: `[Task] Offline mode` becomes `task-offline-mode`. If two tasks produce the same ID, later ones (in loading order) get `-1`, `-2` and so on appended. Renaming a task changes its ID, so old links to it stop selecting it.
+The `<id>` is the task's short id: `[Task] Offline mode` becomes `offline-mode` (see [Task ids](Database.md#task-ids)). Ids survive renames, so a bookmarked view keeps working after the task is renamed.
 
 ## Tasks tab
 
@@ -52,7 +52,7 @@ The **tree** mirrors the folder. Folders (📁) and files (📄) are listed by n
 Two kinds of nodes are merged, so the tree does not repeat the same name twice:
 
 - A file and a folder with the same name (`design.md` next to `design/`) form one node. The file's tasks come first, followed by the folder's contents.
-- A file holding a single top-level task named like the file is shown as that task. The comparison uses the task's ID, so `fix-login.md`, `Fix login.md` and `[Task] Fix login.md` all match `[Task] Fix login`. Renaming such a task in the GUI renames its file (and its same-named folder) too; if the new name is already taken, the rename is refused.
+- A file holding a single top-level task named like the file is shown as that task. The comparison ignores case and punctuation, so `fix-login.md`, `Fix login.md` and `[Task] Fix login.md` all match `[Task] Fix login`. Renaming such a task in the GUI renames its file (and its same-named folder) too; if the new name is already taken, the rename is refused.
 
 Each task row shows:
 
@@ -94,7 +94,7 @@ A task merged with its file always moves as that file, together with its same-na
 Moving any other task moves the text where its properties and description live, together with everything nested in it. Subtasks written as separate top-level sections of the same file (listed by the task, so shown only under it) follow it into the new file as level-1 headings, so the whole subtree moves. Any other list that mentions the task keeps mentioning it. The text adapts to its new place:
 
 - Moved under another task, the heading becomes that task's last sub-heading, and all headings inside it shift by the same number of levels.
-- Dropped next to a sibling that the parent lists as a reference bullet, a `- [Type] Title` reference takes that place in the list, and the heading becomes a level-1 heading at the end of that file. The same happens when the heading would have to be deeper than level 6.
+- Dropped next to a sibling that the parent lists as a reference bullet, a `- #id [Type] Title` reference takes that place in the list, and the heading becomes a level-1 heading at the end of that file. The same happens when the heading would have to be deeper than level 6.
 
 A task cannot move under itself or any of its subtasks. A file left empty by a move (nothing but blank lines) is deleted. After a move, the moved task opens and its new row is selected.
 
@@ -160,7 +160,7 @@ A fenced code block tagged `mermaid` is drawn as a [Mermaid](https://mermaid.js.
 | Ctrl+Enter | Finishes editing, like ✓. |
 | Ctrl+B, Ctrl+I | Bold, italic. |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo. |
-| Ctrl+click | Opens a link. |
+| Ctrl+click | Opens a link. A `#id` written in the text opens that task. |
 
 Drag the lower right corner of the description to resize it.
 

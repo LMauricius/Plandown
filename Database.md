@@ -40,6 +40,16 @@ A bullet point that starts with `[<Task type>]` does not define a task. It *refe
 - [x] [Task] A checkbox in front of the type is allowed
 ```
 
+A reference can also name a task by its id (see [Task ids](#task-ids)). Such a bullet starts with `#id`, optionally followed by the type and title:
+
+```markdown
+- #offline-mode
+- #offline-mode [Task] Offline mode
+- [x] #offline-mode
+```
+
+Anything else after the id makes the bullet ordinary text, so a note like `- #todo buy milk` stays a note.
+
 Every task therefore needs a heading of its own somewhere in the folder. A bullet that names a task without one is reported as an error, and its link is ignored.
 
 Lines that do not start with a task type are ordinary Markdown and are left alone. A checkbox on its own (`- [x] Buy milk`) is not a reference, and neither is a link (`- [docs](https://example.com)`) or anything inside a fenced code block.
@@ -59,6 +69,27 @@ A task is identified by its type and title together: `[Task] Offline mode`. Wher
 Because of this, titles must be unique within a task type. Two different tasks named `[Task] Cleanup` would be merged into one.
 
 Each place a task appears (as a heading or as a bullet) is called an *occurrence*. The first heading that has properties or a description is the task's **home**, or the first heading if none has; that is where its properties and description are read from and where the GUI writes them back. The other occurrences only contribute links. If properties are written in more than one occurrence, Plandown uses the home's and reports a warning for the others.
+
+### Task ids
+
+Besides its type and title, every task has a short id. The GUI uses it in addresses, agents use it to name tasks, and `#id` references use it in lists. By default the id comes from the title alone: lower case, punctuation dropped, spaces turned into hyphens (repeated hyphens merge into one). `[Bug] C++ crash` gets the id `c-crash`.
+
+A task can also set its id explicitly in its `id` property. The value must look like a derived id: lower-case letters, digits and `_`, joined by single hyphens. An explicit id that does not is reported, and the derived one is used instead.
+
+```markdown
+## [Task] Offline mode
+    id: offline
+```
+
+Ids must be unique. When two tasks end up with the same id, both get an error and the id names neither of them until one of them gets an `id` property of its own. Plandown never creates such a clash itself:
+
+- A task created with a title whose id is taken gets a numbered id written into its properties (`c-crash-2`).
+- A title without any usable character gets `<type>-<number>`, such as `task-1`.
+- Renaming a task keeps its id. If the id was derived from the old title, Plandown writes it into the `id` property, so addresses and `#id` references keep working.
+
+These rules need the `id` role (see [Roles](#roles)). Without it, a task's id simply follows its title, and Plandown refuses to create a task whose id would be taken.
+
+A `#id` reference whose written type or title differs from the task it names gets a warning. Renaming the task, or changing its id, rewrites those references along with every other occurrence; a bare `- #id` reference changes only when the id does. When no task has the id but exactly one task has the written title (or the written type and title), the reference points to that task, with a warning. Plandown corrects the line the next time it edits that file for another reason.
 
 ### Top-level tasks
 
@@ -215,6 +246,7 @@ Plandown's built-in format, used by folders without a `plandown-format.md`, is s
         effort: effort
         spent: spent
         timer: started
+        id: id
     done:
       type: boolean
       description: The task is finished
@@ -227,6 +259,9 @@ Plandown's built-in format, used by folders without a `plandown-format.md`, is s
     started:
       type: datetime
       description: Start of the running timer
+    id:
+      type: string
+      description: Explicit task id, used in URLs and "#id" references instead of the one derived from the title
 
 # [Task] A unit of planned work
 ```
@@ -257,6 +292,7 @@ A role tells Plandown what a property is for. Each role names one property of th
 | `effort` | number | Estimated hours, summed over subtasks in the time view. |
 | `spent` | number | Logged hours, summed over subtasks. Logging hours and stopping the timer add to it. |
 | `timer` | datetime | Start of the running timer. The timer also needs the `spent` role. |
+| `id` | string | An explicit task id (see [Task ids](#task-ids)). Plandown also writes ids here when it creates or renames tasks. |
 
 ```markdown
 # [Bug] A defect to fix
@@ -270,7 +306,7 @@ Roles under `[*]` apply to every type; a type's own `roles` override them one by
 
 A role that a type leaves unset falls back to the built-in format: if the type has a property with the name that the built-in `[*]` section assigns to the role (for example `done` for the `done` role), and that property has the role's type and plays no other role, it takes the role. A format file that simply declares `done`, `effort`, `spent` and `started` therefore keeps the usual behavior without any `roles` setting.
 
-A type with no property for a role goes without its feature: no done checkbox, no hours, or no timer.
+A type with no property for a role goes without its feature: no done checkbox, no hours, no timer, or no explicit ids.
 
 ### Link types and their reverses
 
@@ -302,7 +338,7 @@ flowchart LR
 Plandown never refuses to load a folder. Instead it reports diagnostics (with file and line) for anything that does not match the format:
 
 - In `plandown-format.md`: duplicate types, invalid property schemas, redeclared `[*]` properties, links under `[*]`, invalid roles, unlabeled lists, unknown target types, and reverse declarations that contradict each other.
-- In task files: unknown task types, references to tasks that have no heading, link types the task's type does not declare, links to types the link type does not allow, tasks linking to themselves, invalid YAML, unclosed property blocks, property blocks in the old `---` style, properties or tasks nested under a reference bullet, headings used as list labels, undeclared properties and values that do not match their schema.
+- In task files: unknown task types, references to tasks that have no heading, ids that are invalid, shared or unknown, `#id` references whose type or title differs from the task's, link types the task's type does not declare, links to types the link type does not allow, tasks linking to themselves, invalid YAML, unclosed property blocks, property blocks in the old `---` style, properties or tasks nested under a reference bullet, headings used as list labels, undeclared properties and values that do not match their schema.
 
 Run `plandown check <folder>` to print them; it exits with a non-zero status when there are errors, so it can guard a commit hook or a CI job.
 
@@ -312,8 +348,10 @@ When a task is changed through the GUI or the library, Plandown rewrites only th
 
 Some changes are made where they are declared:
 
-- **Renaming** a task (or changing its type) rewrites its title in every occurrence, in every file.
+- **Renaming** a task (or changing its type) rewrites its title in every occurrence, in every file, including `#id` references that spell out a title. An id derived from the old title is kept in the `id` property.
+- **Changing a task's id** rewrites every `#id` reference to it.
 - **Creating a subtask** adds a sub-heading at the end of the parent's section. If that heading would have to be deeper than level 6, the subtask becomes a level-1 heading at the end of the file instead, and a reference to it is added to the parent's subtask list.
-- **Adding a link** appends an entry to the matching list of the task's home occurrence, creating the `<Link type>:` list if needed.
+- **Adding a link** appends an entry to the matching list of the task's home occurrence, creating the `<Link type>:` list if needed. The entry is written as `#id [Type] Title`.
+- **Any edit of a file** also corrects its `#id` references that were found by their title (see [Task ids](#task-ids)).
 - **Removing a link** deletes the list entry that declares it. When both tasks declare the same link, removing it from one task deletes only that task's entry; the other declaration remains. Links that come from heading nesting are changed by moving the heading.
 - **Deleting a task** removes every occurrence: its heading sections, with everything nested inside them, and every reference to it.

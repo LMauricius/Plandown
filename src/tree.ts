@@ -20,10 +20,16 @@ export interface TreeNode {
 const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 
 /**
- * GitHub-style heading slug (`[Task] Fix login` → `task-fix-login`). Task anchors use it, and comparing slugs lets
+ * GitHub-style heading slug (`[Task] Fix login` → `task-fix-login`). Disk links use it as the heading's fragment, and comparing slugs lets
  * a file name match a task title regardless of case, punctuation or a type prefix.
  */
 export const slug = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
+
+/**
+ * Auto id of a task title (`C++ crash` → `c-crash`): its slug with hyphen runs collapsed and edge hyphens trimmed, so it
+ * matches `ID` (ids need not equal GitHub anchors, which keep `a---b`). '' when the title has no usable character.
+ */
+export const idSlug = (title: string) => slug(title).replace(/-+/g, '-').replace(/^-|-$/g, '');
 
 /** Last segment of a `/`-separated path. */
 export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);

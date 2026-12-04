@@ -5,6 +5,7 @@
         effort: effort
         spent: spent
         timer: started
+        id: id
     done:
       type: boolean
       description: The task is finished
@@ -17,5 +18,8 @@
     started:
       type: datetime
       description: Start of the running timer
+    id:
+      type: string
+      description: Explicit task id, used in URLs and "#id" references instead of the one derived from the title
 
 # [Task] A unit of planned work

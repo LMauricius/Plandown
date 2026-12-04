@@ -47,6 +47,7 @@ export interface EditorOpts {
   className?: string;                // extra frame class
   onInput?: () => void;              // any change; callers mark the page dirty
   onConfirm?: () => void;            // Ctrl+Enter, the toolbox checkmark, Enter on one line in line mode; default: blur
+  onRef?: (id: string) => void;      // Ctrl+click on a `#id` task reference
 }
 
 export interface Editor {
@@ -185,8 +186,12 @@ function emClose(src: string, from: number, to: number, d: string): number {
   return -1;
 }
 
+/** `#id` task reference at the start of a string (the library's `ID`, which a page cannot import). */
+const REF = /^#[\p{L}\p{M}\p{N}\p{Pc}]+(?:-[\p{L}\p{M}\p{N}\p{Pc}]+)*/u;
+
 /**
- * Inline elements of `[from, to)`: code spans, links `[text](url)`, `**`/`__` strong, `*`/`_` em, `~~` strike.
+ * Inline elements of `[from, to)`: code spans, links `[text](url)`, `#id` task references (links to `#id` with no
+ * markers, after a space, `(` or the start), `**`/`__` strong, `*`/`_` em, `~~` strike.
  * A `***` opener is strong around em (`***a***`). Unclosed delimiters stay plain text. shortcut: a subset of CommonMark
  * (no nested brackets in links, no autolinks); extend here if real notes need more.
  */
@@ -199,6 +204,11 @@ export function inline(src: string, from: number, to: number): Inl[] {
       const r = run(src, i, to, '`'), j = codeClose(src, i + r, to, r);
       if (j >= 0) { out.push({ kind: 'code', start: i, open: i + r, close: j, end: j + r, kids: [] }); i = j + r - 1; }
       else i += r - 1;
+      continue;
+    }
+    if (c === '#' && (i === from || /[\s(]/.test(src[i - 1]))) {
+      const m = REF.exec(src.slice(i, to));
+      if (m) { out.push({ kind: 'link', start: i, open: i, close: i + m[0].length, end: i + m[0].length, url: m[0], kids: [] }); i += m[0].length - 1; }
       continue;
     }
     if (c === '[') {
@@ -1574,9 +1584,10 @@ function listen(st: State, p: Part) {
   part.addEventListener('input', e => { if (!(e as InputEvent).isComposing) sync(); });
   part.addEventListener('compositionend', sync);
 
-  // Ctrl+click follows links; only web and mail URLs, never `javascript:` and the like
+  // Ctrl+click follows links; only web and mail URLs, never `javascript:` and the like, and `#id` task references
   part.addEventListener('click', e => {
-    const a = (e.ctrlKey || e.metaKey) && (e.target as HTMLElement).closest<HTMLElement>('.k-link');
-    if (a && /^(https?:|mailto:)/i.test(a.dataset.href ?? '')) window.open(a.dataset.href, '_blank', 'noopener');
+    const a = (e.ctrlKey || e.metaKey) && (e.target as HTMLElement).closest<HTMLElement>('.k-link'), href = a ? a.dataset.href ?? '' : '';
+    if (/^(https?:|mailto:)/i.test(href)) window.open(href, '_blank', 'noopener');
+    else if (href.startsWith('#')) st.o.onRef?.(href.slice(1));
   });
 }
