@@ -169,9 +169,13 @@ Tool definitions are sent with every request, and results stay in the context, s
 
 ## Skills
 
-Both skills cover the MCP route first and keep the direct file route as the fallback (no server, a failed connection, or a read-only server when a change is asked for).
+Every skill points to the MCP tools for its actions and keeps the direct file route as the fallback (no server, a failed connection, or a read-only server when a change is asked for).
+- `plandown-about`: what Plandown files look like, the front ends, route choice, offering a missing setup, shared habits.
+- `plandown-files`: file syntax, folder layout and tree merging; enough to edit by hand, with the MCP tool for each action.
 - `plandown-format`: explains the `format` tool's output; the format file itself has no write tool, so its editing rules stay, followed by `check`.
-- `plandown-tasks`: picks the route, then maps needs to read calls (cheapest first) and actions to write calls, with what to do after each write result. The file rules stay below it, since they also explain what the tools write.
+- `plandown-reading`: read calls (cheapest first), interpreting properties, links and rollups, and what the two GUIs show.
+- `plandown-writing`: write calls and their results, plus what makes a task well written and kept current.
+- `plandown-ideas`: use cases with fitting formats, for the start of a project.
 
 ## Tests
 

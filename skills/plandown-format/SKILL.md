@@ -1,11 +1,11 @@
 ---
 name: plandown-format
-description: Read and interpret a Plandown format (task types, property schemas, link types and their reverses), from the `format` tool of a `plandown-…` MCP server or the `plandown-format.md` file, and derive what it allows in task files. Use before writing or editing tasks in a Plandown folder (one whose root holds `plandown-format.md`, or one served by a `plandown-…` MCP server), when asked which types, properties or links are valid, or when changing the format file itself.
+description: Interpret and edit a Plandown format (task types, property schemas, roles, link types and their reverses) and derive what it allows in task files. Use before writing properties or links in a Plandown folder, or when changing its `plandown-format.md`.
 ---
 
 # Understanding `plandown-format.md`
 
-A Plandown folder is a task database made of plain Markdown files. The file `plandown-format.md` at the **root** of the folder is its schema. A file with that name in a subfolder is ignored and treated as nothing special.
+The file `plandown-format.md` at the **root** of a Plandown folder is its schema. A file with that name in a subfolder is ignored and treated as nothing special.
 
 **With a Plandown MCP server for the folder** (a `plandown-…` server whose instructions name the folder as its root), call its `format` tool instead of reading the file. It returns the effective format already interpreted, built-in fallback and roles included:
 
@@ -68,7 +68,7 @@ The `[*]` heading is **not a type**: its properties belong to every type and mus
 | `done` | boolean | Done checkbox. |
 | `effort` | number | Estimated hours, summed over subtasks. |
 | `spent` | number | Hours spent, summed over subtasks. |
-| `timer` | datetime | Start of the running timer (needs `spent` too). Managed by the GUI; do not write it by hand. |
+| `timer` | datetime | Start of the running timer (needs `spent` too). Managed by the timer (GUI or MCP `track`); do not write it by hand. |
 | `id` | string | Explicit task id, used in URLs and `#id` references instead of the title's slug. |
 
 A role a type leaves unset falls back to the built-in format, whose `[*]` section declares `done`, `effort`, `spent`, `started` and `id` with roles `done`, `effort`, `spent`, `timer`, `id`: a same-named property of the matching type takes the role. A type with no property for a role lacks that feature (without `id`, a task's id always follows its title, and Plandown cannot number or pin ids).
@@ -108,7 +108,7 @@ When adding or editing declarations:
 - Every list needs a `<Link>:` label line above it (blank lines between are allowed). Unlabeled lists are errors here. Separate lists with their labels; a blank line alone does not end a list.
 - For every non-reflexive entry you add, decide whether the target type should create the link too; if so, add the matching reverse declaration in the same change. When removing an entry, remove its reverse too.
 - Do not list the same target type twice under one link.
-- Renaming a type, property or link in the format file does **not** rename uses in task files. Update the task files as well, or warn the user.
+- Renaming a type, property or link in the format file does **not** rename uses in task files. Update the task files as well, or warn the user. With MCP write tools: retype tasks with `update` `ids` and `type` (find them with `find` `type`); rename a property with a `batch` of `update` `props` patches (new key with each task's value, `null` for the old key); rename link labels with `update` `old` / `new`.
 
 ## Validation
 
