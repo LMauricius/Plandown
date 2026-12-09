@@ -20,7 +20,7 @@ description: The Markdown syntax and folder layout of a Plandown database (tasks
 The GUIs and the MCP `outline` show folders, files and their top-level tasks as one tree, merged so no name repeats:
 
 - **File + folder:** `design.md` next to `design/` form one node; the file's tasks come first, then the folder's contents.
-- **File + task:** a file holding a single top-level task named like the file is shown as that task. The comparison ignores case and punctuation: `fix-login.md`, `Fix login.md` and `[Task] Fix login.md` all match `[Task] Fix login`. Renaming the task renames the file and its same-named folder.
+- **File + task:** a file holding a single top-level task named like the file is shown as that task. The comparison ignores case and punctuation: `fix-login.md`, `Fix login.md` and `[Task] Fix login.md` all match `[Task] Fix login`. Renaming the task renames the file and its same-named folder. This is desirable, so make sure to sync the file name to the task's id (or title slug if no `id` property). MCP tools do this automatically; if editing by hand, rename the file too.
 - So `login.md` holding `# [Task] Login` plus a `login/` folder of subtask files reads as one task with its subtasks. This is the usual way to give a large task its own folder.
 - **Top-level tasks** are tasks not nested under another task heading (a task under a plain `# Notes` heading is top-level too). A task whose parent lives in another file is listed under that parent, and only there when its file sits directly inside the parent's node.
 - **New files** are named after the task title, minus characters file systems reject (`/ \ : * ? " < > |`).
@@ -148,4 +148,5 @@ Make surgical edits and leave every unrelated line byte for byte unchanged. Plan
 2. Every referenced task has its own heading; no reused title merged two tasks.
 3. Properties only at the home occurrence; every block closed.
 4. Every link list labeled; no list accidentally continues another.
-5. Run the MCP `check` (it reloads changed files by itself) or `plandown check <folder>`, and fix every diagnostic on the lines you touched.
+5. Every file that isn't a group has its filename match its single top-level task's id (or title slug if no `id` property).merg
+6. Run the MCP `check` (it reloads changed files by itself) or `plandown check <folder>`, and fix every diagnostic on the lines you touched.

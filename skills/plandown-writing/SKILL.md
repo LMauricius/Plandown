@@ -62,6 +62,8 @@ Related:
 
 The title is what the user scans in the tree, in link widgets and in the graph. Write it as a short label of a few words, in the style of a bullet point: `Cache recipe photos offline`, not `We should probably look into caching the photos so that offline mode works`. It must still say what the task is about without its parents: `Photos` alone means nothing in a link list three files away. Keep it unique within its type.
 
+If a file is supposed to contain only one top-level task, make the file name match the task's id (the title slug, or the `id` property if the type has one).
+
 ### Descriptions
 
 The description is where the knowledge lives. Cover:
