@@ -8,12 +8,16 @@ import { createServer, connect } from 'node:net';
 import { chmod, lstat, mkdir, readdir, realpath, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Target } from './gui/links.js';
 
 /** A page a host can open: a task tab, a group or file page, or the graph or time view. */
-export type OpenTarget = { id: string } | { path: string } | { view: 'graph' | 'time' };
+export type OpenTarget = Target | { view: 'graph' | 'time' };
 
-/** What a host shows of its root: the active Plandown tab, the selected tree tasks and the active text editor's position. */
-export interface Focus { view?: OpenTarget; selection: string[]; editor?: { file: string; line: number; id?: string } }
+/**
+ * What a host shows of its root: the active page, the selected tree rows (a folder or file row merged with a task names the
+ * task), the active text editor's position, and `at`, when the user last used the host (ms; the most recent host answers).
+ */
+export interface Focus { view?: OpenTarget; selection: Target[]; editor?: { file: string; line: number; id?: string }; at: number }
 
 export interface Host {
   focus(): Focus | Promise<Focus>;
@@ -21,8 +25,8 @@ export interface Host {
 }
 
 const WIN = process.platform === 'win32';
-/** Request size cap: a host socket is a local trust boundary. */
-const MAX = 1 << 16;
+/** Request size cap: a host socket is a local trust boundary. Replies list selections, which may be long. */
+const MAX = 1 << 16, MAX_REPLY = 1 << 20;
 
 // ---- Endpoints ----
 
@@ -58,11 +62,11 @@ const endpoint = async (root: string) => WIN ? `\\\\.\\pipe\\plandown-${await ha
 // ---- Host side ----
 
 /**
- * Listens for the requests of MCP servers on `root`'s behalf: `focus` (answered with `at`, when this window was last
- * active, from `at()`) and `open`. Returns `close`, which also removes the socket file.
+ * Listens for the requests of MCP servers on `root`'s behalf: `focus` and `open`. Returns `close`, which also removes the
+ * socket file.
  * Windows named pipes cannot be restricted by Node (no ACL): other local users may connect there; accepted, as a connection can only read what the user looks at and open tabs.
  */
-export async function hostSocket(root: string, host: Host, at: () => number): Promise<{ close(): void }> {
+export async function hostSocket(root: string, host: Host): Promise<{ close(): void }> {
   const path = await endpoint(root);
   if (!WIN) await unlink(path).catch(() => {});   // a leftover of a crashed process that had the same pid
   const server = createServer(conn => {
@@ -79,7 +83,7 @@ export async function hostSocket(root: string, host: Host, at: () => number): Pr
       let reply: object;
       try {
         const req = JSON.parse(buf.slice(0, nl));
-        if (req?.op === 'focus') reply = { ok: true, ...await host.focus(), at: at() };
+        if (req?.op === 'focus') reply = { ok: true, ...await host.focus() };
         else if (req?.op === 'open') { await host.open(req.target, req.pin === true, req.reveal === true); reply = { ok: true }; }
         else throw new Error(`Unknown request ${JSON.stringify(req?.op)}`);
       } catch (e) { reply = { ok: false, error: (e as Error).message }; }
@@ -102,7 +106,7 @@ function ask(path: string, req: object, timeout: number): Promise<Record<string,
     c.setTimeout(timeout, () => { c.destroy(); fail(new Error('Host timed out')); });
     c.on('error', fail);
     c.on('connect', () => c.write(JSON.stringify(req) + '\n'));
-    c.on('data', (d: string) => { if ((buf += d).length > MAX) c.destroy(new Error('Host reply too large')); });
+    c.on('data', (d: string) => { if ((buf += d).length > MAX_REPLY) c.destroy(new Error('Host reply too large')); });
     c.on('end', () => { try { ok(JSON.parse(buf)); } catch { fail(new Error('Invalid host reply')); } });
   });
 }

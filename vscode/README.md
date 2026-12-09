@@ -32,6 +32,7 @@ The checklist icon in the activity bar opens the task tree. It holds what the GU
 - Besides its own rows, the tree takes any link naming a task, folder or file of a database: Plandown tabs (dragged by their title), files from the Explorer, task links from Plandown tabs, `file:` links, and absolute or workspace-relative paths, with an optional `#anchor` naming a task inside the file.
 - A row dragged out of the tree carries its file's link (plus `#anchor` for a task inside a file). Dropped on the editor area, it opens that file; dropped on a group page or a link list, it moves or links the task there.
 - Each row shows the task type and, when set, `spent/effort` hours including subtasks.
+- Hold **Ctrl** (**Cmd** on macOS) or **Shift** while clicking to select several rows, as in the Explorer. Dragging one of them moves them all.
 - **New Task** and **New Group** (in the panel title, or on a row) create next to the selected row, or at the top of the database when nothing is selected.
 - **Filter Tasks** lists every task whose title or description contains the text. **Clear Filter** restores the tree.
 
@@ -87,7 +88,7 @@ When Claude Code is in use (its VSCode extension is installed, or `~/.claude` ex
 
 The entries hold paths of this machine, so `.mcp.json` is better left out of version control. To register a database elsewhere (user scope, or another project), run **Plandown: Copy Claude Code MCP Commands** and paste the copied `claude mcp add` lines into a terminal. Both kinds of registration keep working across extension updates.
 
-The servers are read-only unless **`plandown.mcp.readOnly`** is turned off. Agents can always see what you are looking at (the focused Plandown tab, the selected tree rows and the line of the active text editor) and open tabs without taking the keyboard focus. With several VSCode windows on the same database, they talk to the one used most recently.
+The servers are read-only unless **`plandown.mcp.readOnly`** is turned off. Agents can always see what you are looking at (the focused Plandown tab, the selected tree rows and the line of the active text editor) and open tabs without taking the keyboard focus. With several VSCode windows on the same database, they talk to the one used most recently. The GUI opened with **Open in Browser** counts as well: when it was used after the window, agents see its page and selected rows instead.
 
 ## Diagnostics
 

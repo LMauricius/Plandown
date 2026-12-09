@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { Plandown } from './store.js';
+import type { Focus } from './host.js';
 
 const GUI = fileURLToPath(new URL('./gui/', import.meta.url));
 const STATIC: Record<string, [string, string]> = {
@@ -37,12 +38,19 @@ function body(req: IncomingMessage, limit = 1 << 20): Promise<string> {
   });
 }
 
+/** A page or tree row target from a request body: fresh objects of known shape, as the focus reaches agents. */
+function target(v: any): Focus['view'] {
+  return typeof v?.id === 'string' ? { id: v.id } : typeof v?.path === 'string' ? { path: v.path } : v?.view === 'graph' || v?.view === 'time' ? { view: v.view } : undefined;
+}
+
 /**
  * Serves `plandown` on 127.0.0.1. `bases`: absolute folders that dropped file paths may name or be relative to (see
- * `resolveLink`), given to the page by `/api/bases`; none by default, so the page learns no local paths.
+ * `resolveLink`), given to the page by `/api/bases`; none by default, so the page learns no local paths. `focus()` is what
+ * the page reported last (`/api/focus`: page and selected tree rows, `at` set on arrival), for the host socket.
  */
-export function serve(plandown: Plandown, port = 4848, bases: string[] = []): Promise<{ url: string; close(): void }> {
+export function serve(plandown: Plandown, port = 4848, bases: string[] = []): Promise<{ url: string; close(): void; focus(): Focus | undefined }> {
   const clients = new Set<ServerResponse>();
+  let focus: Focus | undefined;
   const unwatch = plandown.watch(() => { for (const c of clients) c.write('data: changed\n\n'); });
 
   const server = createServer(async (req, res) => {
@@ -69,6 +77,13 @@ export function serve(plandown: Plandown, port = 4848, bases: string[] = []): Pr
         const id = await plandown.apply(JSON.parse(await body(req)));
         return json(200, { id, db: plandown.db });
       }
+      if (req.method === 'POST' && path === '/api/focus') {
+        if (req.headers['x-plandown'] !== '1') return send(res, 403, 'text/plain', 'Missing X-Plandown header');
+        const f = JSON.parse(await body(req));
+        const selection = Array.isArray(f?.selection) ? f.selection.map(target).filter((t: Focus['view']) => t && !('view' in t)) : [];
+        focus = { view: target(f?.view), selection, at: Date.now() };
+        return json(200, {});
+      }
       send(res, 404, 'text/plain', 'Not found');
     } catch (e) {
       json(400, { error: (e as Error).message, db: plandown.db });
@@ -80,6 +95,7 @@ export function serve(plandown: Plandown, port = 4848, bases: string[] = []): Pr
     server.listen(port, '127.0.0.1', () => ok({
       url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,
       close() { unwatch(); for (const c of clients) c.end(); server.close(); },
+      focus: () => focus,
     }));
   });
 }

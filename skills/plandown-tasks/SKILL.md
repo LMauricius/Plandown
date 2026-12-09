@@ -31,7 +31,7 @@ Read in rising cost and stop once the answer is clear.
 | Links | `get` with `fields: ["links"]`, or only the link type names needed |
 | A few properties | `get` with `fields: ["props"]` and `props: [...]` |
 | Exact text before an in-place edit | `get` with `fields: ["text"]` |
-| What the user is looking at ("this task") | `focus` |
+| What the user is looking at or has selected ("this task", "these tasks") | `focus` |
 | Problems | `check` (whole folder, `file` or `id`; format file problems appear without `file`) |
 
 ### Writing

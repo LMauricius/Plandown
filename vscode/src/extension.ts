@@ -7,13 +7,13 @@ import * as vscode from 'vscode';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import type { Host, Op, Plandown } from 'plandown' with { 'resolution-mode': 'import' };
+import type { Focus, Host, Op, Plandown } from 'plandown' with { 'resolution-mode': 'import' };
 import { basesOf, TaskTree, typeDecorations, type Item } from './tree.js';
 import { Panels, linkOf, type Page } from './panels.js';
 
 /** One loaded database: the folder holding a `plandown-format.md`. */
 export interface Root {
-  uri: vscode.Uri; pd: Plandown; diags: vscode.DiagnosticCollection; unwatch(): void; server?: Promise<{ url: string; close(): void }>;
+  uri: vscode.Uri; pd: Plandown; diags: vscode.DiagnosticCollection; unwatch(): void; server?: Promise<{ url: string; close(): void; focus(): Focus | undefined }>;
   host?: Promise<{ close(): void } | undefined>;   // the root's host socket, through which its MCP servers reach this window
 }
 
@@ -133,7 +133,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
       try {
         const r: Root = { uri, pd: await Plandown.open(uri.fsPath), diags: vscode.languages.createDiagnosticCollection('plandown'), unwatch: () => {} };
         r.unwatch = r.pd.watch(() => changed(r));
-        r.host = hostSocket(uri.fsPath, hostOf(r), () => vscode.window.state.focused ? Date.now() : lastActive).catch(e => {
+        r.host = hostSocket(uri.fsPath, hostOf(r)).catch(e => {
           vscode.window.showWarningMessage(`Plandown: agents cannot reach this window for ${uri.fsPath}: ${(e as Error).message}`);
           return undefined;
         });
@@ -176,7 +176,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
   // ---- Views ----
 
   const tree = new TaskTree(() => roots, apply, resolveLink);
-  const view = vscode.window.createTreeView('plandown.tree', { treeDataProvider: tree, dragAndDropController: tree });
+  const view = vscode.window.createTreeView('plandown.tree', { treeDataProvider: tree, dragAndDropController: tree, canSelectMany: true });
   // `require.resolve` finds the installed copy of the library (refreshed by `npm run build`), whose `dist/gui` the webviews load
   const panels = new Panels(vscode.Uri.file(join(dirname(require.resolve('plandown')), 'gui')), () => loading.then(() => roots), apply, (r, page) => {
     // Expands the tree down to the active tab's row, as the Explorer's auto reveal. `reveal` would open a hidden view, and a
@@ -201,18 +201,24 @@ export async function activate(ctx: vscode.ExtensionContext) {
   let lastActive = Date.now();
   ctx.subscriptions.push(vscode.window.onDidChangeWindowState(s => { if (s.focused) lastActive = Date.now(); }));
 
-  /** What a root's MCP servers may ask of this window (requests arrive from a local socket: targets are checked). */
+  /**
+   * What a root's MCP servers may ask of this window (requests arrive from a local socket: targets are checked). The
+   * browser GUI this window serves for the root shares its socket (one per process), so its focus answers when used later.
+   */
   function hostOf(r: Root): Host {
     return {
-      focus() {
+      async focus() {
+        const at = vscode.window.state.focused ? Date.now() : lastActive, page = (await r.server?.catch(() => undefined))?.focus();
+        if (page && page.at > at) return page;
         const t = panels.active(), v = t?.root === r ? t.view : undefined;
-        const selection = view.selection.flatMap(i => i.root !== r ? [] : i.kind === 'task' ? [i.id] : i.kind === 'node' && i.node.task ? [i.node.task] : []);
+        const selection = view.selection.flatMap(i => i.root !== r || i.kind === 'root' ? [] : [i.kind === 'task' ? { id: i.id } : i.node.task ? { id: i.node.task } : { path: i.node.path }]);
         const ed = vscode.window.activeTextEditor, rel = ed ? relative(r.uri.fsPath, ed.document.uri.fsPath) : '..';
         const file = rel.split(sep).join('/'), line = ed?.selection.active.line ?? 0;
         return {
           view: v && (v.kind === 'task' ? { id: v.id } : v.kind === 'node' ? { path: v.path } : { view: v.kind }),
           selection,
           editor: ed && rel && !rel.startsWith('..') && !isAbsolute(rel) ? { file, line: line + 1, id: taskAt(r.pd.ctx, file, line) } : undefined,
+          at,
         };
       },
       // A target the MCP process wrote a moment ago may be unknown until this window's watcher reloads: reload once

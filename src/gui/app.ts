@@ -4,6 +4,7 @@
  */
 import type { Db, Edge, Task } from '../db.js';
 import type { Op } from '../edit.js';
+import type { OpenTarget } from '../host.js';
 import type { PropSchema, Role } from '../format.js';
 import type { TreeNode } from '../tree.js';
 import { byAnchor, resolveLink, type Target } from './links.js';
@@ -40,6 +41,7 @@ const api = vs ? {
   bases: async (): Promise<string[]> => JSON.parse(document.body.dataset.bases ?? '[]'),
   op: (op: Op): Promise<{ id?: string; db: Db; error?: string }> => ask({ t: 'op', op }),
   subscribe(cb: () => void) { onChanged = cb; },
+  focus(_f: { view?: OpenTarget; selection: Target[] }) {},   // the extension reads its own tree and tabs
 } : {
   state: async (): Promise<Db> => (await fetch('api/state')).json(),
   bases: async (): Promise<string[]> => { try { return await (await fetch('api/bases')).json(); } catch { return []; } },
@@ -48,6 +50,9 @@ const api = vs ? {
     return r.json();
   },
   subscribe(cb: () => void) { new EventSource('api/events').onmessage = cb; },
+  focus(f: { view?: OpenTarget; selection: Target[] }) {
+    fetch('api/focus', { method: 'POST', headers: { 'content-type': 'application/json', 'x-plandown': '1' }, body: JSON.stringify(f) }).catch(() => {});
+  },
 };
 
 // ---- Helpers ----
@@ -231,8 +236,12 @@ const panes: Record<'nav' | 'props', Pane> = { nav: { width: 340, collapsed: fal
 // Collapsed panes survive reloads within the browser session (saved by `render`)
 try { for (const k of (sessionStorage.getItem('plandown-collapsed') ?? '').split(',')) if (Object.hasOwn(panes, k)) panes[k as keyof typeof panes].collapsed = true; } catch { /* not persisted */ }
 let revealedLinkKinds = new Set<string>();        // link types the user opened an empty list for, this task only
-// Tree selection, apart from navigation (`sel`): the picked row and the tree node new groups and tasks go near ('' : root)
+// Tree selection, apart from navigation (`sel`): the picked rows' keys (Ctrl and Shift clicks pick several) and the anchor,
+// the row clicked last, which Shift ranges start from and whose tree node new groups and tasks go near ('' : root)
 let pick: { key: string; near: string } | null = null;
+let picks = new Set<string>();
+/** Picks one row, or none, as a plain click does. */
+const pickOne = (p: typeof pick) => { pick = p; picks = new Set(p ? [p.key] : []); };
 let pickSel = true;                                               // the first tree build picks the row of `sel` (the page's URL)
 let adding: { type: string | null; text: string } | null = null;   // open "create" row; type null: a group
 let focusAdd = false;                                             // focus the create row once it is built
@@ -275,7 +284,7 @@ async function run(op: Op, fromEditor = false): Promise<boolean> {
       else if ((op.op === 'group' || (op.op === 'move' && op.path !== undefined)) && r.id && !db.tasks[r.id]) {
         // A moved node takes its open page (or one below it) along
         if (op.op === 'move' && node !== null && (node === op.path || node.startsWith(op.path + '/'))) node = r.id + node.slice(op.path!.length);
-        pick = { key: r.id + '\0', near: r.id };
+        pickOne({ key: r.id + '\0', near: r.id });
       } else if (r.id && db.tasks[r.id] && !dirty && (fromEditor || op.op === 'move' || (op.op === 'create' && !op.parent))) {
         sel = r.id;
         node = null;
@@ -510,7 +519,7 @@ function sidebar(): HTMLElement {
   if (panes.nav.collapsed) return h('aside', { className: 'sidebar collapsed' }, handle, head, createSection());
   // Clicking empty tree space drops the tree selection (new items then go to the root); navigation stays
   const tree = h('div', {
-    id: 'tree', onclick: (e: Event) => { if (e.target === tree) { pick = null; fillTree(tree); } }, onscroll: () => { navScroll = [tree.scrollTop, tree.scrollLeft]; },
+    id: 'tree', onclick: (e: Event) => { if (e.target === tree) { pickOne(null); fillTree(tree); } }, onscroll: () => { navScroll = [tree.scrollTop, tree.scrollLeft]; },
   });
   dropZone(tree, e => dropAt(e, tree, null), moveOp);
   const search = h('input', { type: 'search', placeholder: 'Filter tasks', value: filter, oninput: () => { filter = search.value; fillTree(tree); } });
@@ -533,17 +542,20 @@ function fillTree(tree = $('tree')) {
       drops.set(r, { e, flat: true });
       rows.push(r);
     }
-    return tree.replaceChildren(...rows);
+    tree.replaceChildren(...rows);
+    return report();
   }
   const all = outline(db.tree), isCur = (e: Entry) => sel ? e.t?.id === sel : node !== null && e.n?.path === node;
   prune(all, folds.nav);
-  // A picked row that vanished (deleted, renamed, merged) no longer names a target
-  if (pick && !all.some(e => e.key === pick!.key)) pick = null;
+  // Picked rows that vanished (deleted, renamed, merged) are dropped; a vanished anchor no longer names a target
+  const keys = new Set(all.map(e => e.key));
+  for (const k of picks) if (!keys.has(k)) picks.delete(k);
+  if (pick && !keys.has(pick.key)) pick = null;
   // A page opened on a task picks the task's first row (once, so dropping the pick later sticks)
   if (pickSel) {
     pickSel = false;
     const e = all.find(isCur);
-    if (e) pick = { key: e.key, near: e.near };
+    if (e) pickOne({ key: e.key, near: e.near });
   }
   // Open rows: the expanded ones; while a page is shown, the branches above its row (the picked one, else the first) not
   // collapsed by the user; the create row's node and its ancestors. Only the user's choices are stored
@@ -574,7 +586,56 @@ function fillTree(tree = $('tree')) {
     rows.splice(at, 0, addRow(depth));
   }
   tree.replaceChildren(...rows);
+  report();
 }
+
+/**
+ * Tree row click: a plain one picks the row alone and runs `open`; Ctrl (Cmd) adds or removes the row, Shift picks the
+ * shown rows from the anchor to it (added to the picks with Ctrl too), as VSCode's tree does; neither navigates. Middle
+ * and Alt clicks stay with the browser.
+ */
+const rowClick = (key: string, near: string, open: () => void) => (e: MouseEvent) => {
+  if (e.button || e.altKey) return;
+  e.preventDefault();
+  const add = e.ctrlKey || e.metaKey;
+  if (e.shiftKey) {
+    // Keys in shown order (the create row has none); an anchor scrolled out by folding starts the range at the row itself
+    const keys = Array.from($('tree').querySelectorAll<HTMLElement>('.row[data-key]'), r => r.dataset.key!);
+    const b = keys.indexOf(key), a = pick ? keys.indexOf(pick.key) : -1, range = keys.slice(Math.min(a < 0 ? b : a, b), Math.max(a, b) + 1);
+    picks = new Set([...add ? picks : [], ...range]);
+    pick ??= { key, near };
+  } else if (!add) { pickOne({ key, near }); return open(); }
+  // Removing the anchor hands it to the row picked last before it
+  else if (picks.delete(key)) { if (pick?.key === key) { const k = [...picks].pop(); pick = k === undefined ? null : { key: k, near: k.split('\0')[0] }; } }
+  else { picks.add(key); pick = { key, near }; }
+  fillTree();
+};
+
+/**
+ * Reports the page and the picked rows (a row key is `near\0id` or `path\0`) to the server, for agents (the MCP `focus`
+ * tool). Batched per task, so a render reports the final state once; sent only on changes, unless `used` (the window got
+ * the focus: the time of use counts).
+ */
+let reported = '', reporting = false;
+function report(used = false) {
+  if (used) reported = '';
+  if (reporting) return;
+  reporting = true;
+  queueMicrotask(() => {
+    reporting = false;
+    const view: OpenTarget | undefined = tab !== 'Tasks' ? { view: tab === 'Graph' ? 'graph' : 'time' } : sel ? { id: sel } : node !== null ? { path: node } : undefined;
+    // A task shown in several rows is listed once
+    const ids = new Set<string>(), selection: Target[] = [];
+    for (const k of picks) {
+      const [path, id] = k.split('\0');
+      if (!id) selection.push({ path });
+      else if (!ids.has(id)) { ids.add(id); selection.push({ id }); }
+    }
+    const f = JSON.stringify({ view, selection });
+    if (f !== reported) { reported = f; api.focus({ view, selection }); }
+  });
+}
+if (!embed) addEventListener('focus', () => report(true));
 
 // ---- Drag and drop ----
 
@@ -736,8 +797,8 @@ function row(t: Task, depth: number, near: string, merged?: TreeNode, tw: HTMLEl
   const done = isDone(t), tot = db.totals[t.id], key = `${near}\0${t.id}`;
   const cb = doneBox(t, { onclick: (e: Event) => e.stopPropagation() });
   const r = taskLink(t.id, {
-    className: `row${done ? ' done' : ''}${pick?.key === key ? ' sel' : ''}${t.id === sel ? ' cur' : ''}`, title: merged?.file ? `${t.id}\n${merged.file}` : t.id, 'data-key': key,
-    onclick: inApp(() => { pick = { key, near }; click(); if (!select(t.id)) fillTree(); }),
+    className: `row${done ? ' done' : ''}${picks.has(key) ? ' sel' : ''}${t.id === sel ? ' cur' : ''}`, title: merged?.file ? `${t.id}\n${merged.file}` : t.id, 'data-key': key,
+    onclick: rowClick(key, near, () => { click(); if (!select(t.id)) fillTree(); }),
   }, tw, badge(t.type), h('span', { className: 'title' }, t.title), cb, merged ? nodeIcon(merged) : null,
     tot.effort || tot.spent ? h('span', { className: 'muted' }, `${hours(tot.spent)}/${hours(tot.effort)} h`) : null);
   r.style.paddingLeft = `${4 + depth * 10}px`;
@@ -748,8 +809,8 @@ function row(t: Task, depth: number, near: string, merged?: TreeNode, tw: HTMLEl
 function nodeRow(n: TreeNode, depth: number, tw: HTMLElement, click: () => void): HTMLElement {
   const key = n.path + '\0';
   const r = nodeLink(n, {
-    className: `row node${n.done ? ' done' : ''}${pick?.key === key ? ' sel' : ''}${n.path === node ? ' cur' : ''}`, 'data-key': key,
-    onclick: inApp(() => { pick = { key, near: n.path }; click(); if (!selectNode(n.path)) fillTree(); }),
+    className: `row node${n.done ? ' done' : ''}${picks.has(key) ? ' sel' : ''}${n.path === node ? ' cur' : ''}`, 'data-key': key,
+    onclick: rowClick(key, n.path, () => { click(); if (!selectNode(n.path)) fillTree(); }),
   }, tw, h('span', { className: 'title' }, base(n.path)), nodeIcon(n));
   r.style.paddingLeft = `${4 + depth * 10}px`;
   return r;
@@ -1264,6 +1325,7 @@ function render() {
   // In VSCode the host restores closed tabs from this state (the task follows renames)
   // A vanished group page falls back to no selection (a VSCode tab says it is gone)
   if (!embed && node !== null && !findNode(db.tree, node)) node = null;
+  report();
   if (embed) vs!.setState({ ...document.body.dataset, task: sel ?? undefined, page: uiState().page, zoom: zoom === 1 ? undefined : zoom });
   else if (url() !== location.pathname) history.replaceState(null, '', url());
   // Every collapse change ends in a render

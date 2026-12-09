@@ -38,7 +38,7 @@ const stop = plandown.watch(() => console.log('folder changed'));
 
 ## Agents (MCP)
 
-`plandown mcp <folder> [--read-only]` serves one folder to AI agents over the Model Context Protocol (stdio). Agents find, outline and read tasks, edit them with small in-place text edits and property patches, and link, move, create or delete them. They can also see what the user is looking at in VSCode and open tabs there. The server needs the optional dependency `@modelcontextprotocol/sdk`. To register a folder with Claude Code:
+`plandown mcp <folder> [--read-only]` serves one folder to AI agents over the Model Context Protocol (stdio). Agents find, outline and read tasks, edit them with small in-place text edits and property patches, and link, move, create or delete them. They can also see what the user is looking at and has selected, in VSCode or in the GUI of `plandown serve`, and open tabs in VSCode. The server needs the optional dependency `@modelcontextprotocol/sdk`. To register a folder with Claude Code:
 
 ```sh
 claude mcp add plandown-demo -- node /path/to/plandown/dist/cli.js mcp /path/to/folder

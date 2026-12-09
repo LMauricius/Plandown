@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { check, find, formatText, get, hostSocket, outline, parseMarkdown, parseTaskText, Plandown, taskText, tools } from '../index.js';
+import { check, find, formatText, get, hostSocket, outline, parseMarkdown, parseTaskText, Plandown, serve, taskText, tools } from '../index.js';
 
 const read = (d: string, f: string) => readFileSync(join(d, f), 'utf8');
 const folder = (files: Record<string, string>) => {
@@ -190,20 +190,34 @@ test('host sockets: the most recently active host answers; leftovers are removed
   // A leftover of a crashed host (refuses connections) and two live hosts, one in another process
   const sockets = join(process.env.XDG_RUNTIME_DIR, 'plandown'), hash = createHash('sha256').update(realpathSync(d)).digest('hex').slice(0, 16);
   const opened: unknown[] = [];
-  const own = await hostSocket(d, { focus: () => ({ selection: ['[Task] A'] }), open: t => { opened.push(t); } }, () => 1);
+  const own = await hostSocket(d, { focus: () => ({ selection: [{ id: '[Task] A' }, { path: 'a' }], at: 1 }), open: t => { opened.push(t); } });
   writeFileSync(join(sockets, `${hash}-1`), '');
   const child = fork(fileURLToPath(new URL('./host-child.js', import.meta.url)), [d]);
   await new Promise(ok => child.once('message', ok));
   try {
-    assert.deepEqual(await run(pd, 'focus', {}), { selection: ['[Task] B'] }, 'the child was active later');
+    assert.deepEqual(await run(pd, 'focus', {}), { selection: [{ id: '[Task] B' }] }, 'the child was active later');
     assert.ok(!existsSync(join(sockets, `${hash}-1`)), 'leftover removed');
     child.kill();
     await new Promise(ok => child.once('exit', ok));
-    assert.deepEqual(await run(pd, 'focus', {}), { selection: ['a'] }, 'hosts answer with task ids, agents get short ones');
+    assert.deepEqual(await run(pd, 'focus', {}), { selection: [{ id: 'a' }, { path: 'a' }] }, 'hosts answer with task ids, agents get short ones');
     assert.equal(await run(pd, 'open', { target: { id: 'a' }, pin: true }), 'Opened');
     assert.deepEqual(opened, [{ id: '[Task] A' }]);
     await assert.rejects(run(pd, 'open', { target: { id: 'a', path: 'b' } }), /must be one of/);
   } finally { child.kill(); own.close(); }
   await new Promise(ok => setTimeout(ok, 50));
   assert.deepEqual(readdirSync(sockets).filter(n => n.startsWith(hash)), [], 'close removes the socket file');
+});
+
+test('browser focus: the page reports its view and picked rows; unknown shapes are dropped', async () => {
+  const s = await serve(await Plandown.open(folder({ 'a.md': '# [Task] A\n' })), 0);
+  try {
+    const post = (body: unknown, header = true) => fetch(s.url + 'api/focus', { method: 'POST', headers: header ? { 'x-plandown': '1' } : {}, body: JSON.stringify(body) });
+    assert.equal((await post({ selection: [] }, false)).status, 403);
+    assert.equal(s.focus(), undefined);
+    const before = Date.now();
+    await post({ view: { id: '[Task] A', x: 1 }, selection: [{ id: '[Task] A' }, { path: 'work' }, { view: 'graph' }, 'x', null] });
+    const f = s.focus()!;
+    assert.deepEqual({ ...f, at: 0 }, { view: { id: '[Task] A' }, selection: [{ id: '[Task] A' }, { path: 'work' }], at: 0 });
+    assert.ok(f.at >= before);
+  } finally { s.close(); }
 });

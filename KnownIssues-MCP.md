@@ -15,3 +15,11 @@ Write results list only new diagnostics, compared by file, severity and message.
 ## Writes from two processes can still race
 
 The stale-edit check and the rename that follows it are not atomic across processes. When the MCP server and a VSCode window write the same file within the same few milliseconds, both checks pass and the later rename wins, so the other write is lost without an error. Temp file names are unique per write, so the writes no longer corrupt each other; only a lock file would close this window.
+
+## `open` fails when the browser GUI was used last
+
+Agents talk to the host used most recently. When that is the GUI of `plandown serve` (which only reports its focus), `open` fails with an error even if a VSCode window shows the same folder. Switching to the VSCode window first makes it the active host. A fallback to the most recent host able to open pages would remove this.
+
+## Long socket folders break host sockets
+
+Unix socket paths are limited to about 108 bytes. A long `XDG_RUNTIME_DIR` (or temp folder) pushes `<folder>/plandown/<hash>-<pid>` past it, and listening fails (Node reports `EADDRINUSE`), so agents cannot reach that window or GUI. The usual `/run/user/<uid>` is far below the limit.

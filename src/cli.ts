@@ -5,12 +5,18 @@
  */
 import { Plandown } from './store.js';
 import { serve } from './server.js';
+import { hostSocket } from './host.js';
 
 const args = process.argv.slice(2), flags = args.filter(a => a.startsWith('--')), [cmd, dir = '.', port] = args.filter(a => !a.startsWith('--'));
 
 if (cmd === 'serve') {
   const s = await serve(await Plandown.open(dir), port ? Number(port) : undefined);
   console.log(`Plandown is serving ${dir} at ${s.url}`);
+  // Agents (`plandown mcp` of the same folder) see the page's focus; a page never reported counts as used long ago
+  await hostSocket(dir, {
+    focus: () => s.focus() ?? { selection: [], at: 0 },
+    open() { throw new Error('The browser GUI cannot open pages; only VSCode can'); },
+  }).catch(e => console.error(`Agents cannot see this GUI's focus: ${(e as Error).message}`));
 } else if (cmd === 'check') {
   const { db } = await Plandown.open(dir);
   for (const d of db.diagnostics) console.log(`${d.file}:${d.line + 1}: ${d.severity}: ${d.message}`);

@@ -242,7 +242,7 @@ main { flex: 1; display: flex; min-height: 0; }
 /* Toggle first, on the outer (left) edge, at the 8px inset it has when collapsed, so it stays put */
 .sidebar > .pane-head { flex-direction: row-reverse; justify-content: flex-end; gap: 10px; }
 .sidebar:not(.collapsed) > .pane-head { margin-left: -4px; }
-#tree { flex: 1; overflow: auto; }
+#tree { flex: 1; overflow: auto; user-select: none; }   /* Shift clicks pick rows, not text */
 /* Room below the last row, always: a click there drops the selection, a drop there goes to the root (`dropZone` in app.ts) */
 #tree::after { content: ''; display: block; height: 3em; }
 /* Drop indicators while a link is dragged over a drop zone: a frame for "into" (the zone itself: its base), a line for before/after */

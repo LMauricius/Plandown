@@ -59,7 +59,7 @@ const instructions = (root: string, readOnly: boolean) => `Plandown task databas
 - Editing: small changes with update old/new (exact match in the task text, as a file edit; once unless "all"); properties with update props, a merge patch (null or "" deletes a key, maps merge); links with link/unlink; description only for full rewrites. Problems are reported, not refused: fix new diagnostics.
 - Writes return "OK" or {id?, removed?, diagnostics?}: id when it differs from the given one (created or renamed), removed the ids gone besides a renamed one, diagnostics only those the write introduced. Many edits: update ids (the same change to each), batch (different ones, in order).`}
 - format: task types, their properties and roles, link types and their reverses; read it before writing properties or links.
-- focus and open: what the user looks at in VSCode, and opening pages there without taking the keyboard focus.`;
+- focus and open: what the user looks at and has selected (in VSCode or the browser GUI), and opening pages in VSCode without taking the keyboard focus.`;
 
 // ---- Tools ----
 
@@ -97,7 +97,7 @@ export function tools(pd: Plandown, { readOnly = false } = {}): Tool[] {
   /** The most recently active host, or an error the user can act on. */
   const host = async () => {
     const h = await activeHost(pd.dir);
-    if (!h) throw new Error('No VSCode window shows this folder');
+    if (!h) throw new Error('No VSCode window or browser GUI shows this folder');
     return h;
   };
 
@@ -117,16 +117,16 @@ export function tools(pd: Plandown, { readOnly = false } = {}): Tool[] {
 
   const target = { type: 'object', properties: { id: str, path: str, view: { enum: ['graph', 'time'] } } };
   const hosts: Tool[] = [
-    { name: 'focus', description: 'What the user looks at in VSCode: the active Plandown tab, selected tree tasks, the text editor\'s file, line and task.',
+    { name: 'focus', description: 'What the user looks at in VSCode or the browser GUI, whichever was used last: the active page, the selected tree rows ({id} tasks, {path} folders and files), VSCode\'s text editor file, line and task.',
       inputSchema: schema({}), annotations: READ, run: async () => {
         const f = { ...(await host()).focus } as Record<string, any>;
         delete f.ok; delete f.at;
         if (f.view && 'id' in f.view) f.view = { id: short(f.view.id) };
-        if (Array.isArray(f.selection)) f.selection = f.selection.map(short);
+        if (Array.isArray(f.selection)) f.selection = f.selection.map((t: Record<string, string>) => t.id ? { id: short(t.id) } : t);
         if (f.editor?.id) f.editor = { ...f.editor, id: short(f.editor.id) };
         return f;
       } },
-    { name: 'open', description: 'Opens a task ({id}), tree path ({path}) or view in VSCode as a preview tab, keeping the keyboard focus; pin keeps the tab, reveal shows the tree row.',
+    { name: 'open', description: 'Opens a task ({id}), tree path ({path}) or view in VSCode (not the browser GUI) as a preview tab, keeping the keyboard focus; pin keeps the tab, reveal shows the tree row.',
       inputSchema: schema({ target, pin: { type: 'boolean' }, reveal: { type: 'boolean' } }, 'target'),
       annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
       run: async a => {
